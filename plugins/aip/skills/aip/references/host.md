@@ -15,11 +15,32 @@ With a link and at least one preset, open the link beside the conversation as th
 
 ## Show progress in Codex
 
-In Codex, when an AI Producer creation/preparation tool returns `project_id`, call `get_view_url` at once, unless a new project's [reference question](new-project.md#ask-for-a-reference) is still unanswered: then wait for the answer and call it right after, so the presets stay beside the conversation until the user has chosen. In the same code-mode call, parse its single-use `url` and durable `agent_page_url` with `URL`. Require the same origin and the expected `/p/<project_id>` path. On the project URL, replace its query with `mcp=1&embed=1` followed by the original parameters other than `mode`, `mcp`, and `embed`; preserve `host` and other parameters. Set only the exchange URL's `next` parameter to that project path plus query and fragment; preserve its ticket and all other parameters. Pass the resulting exchange URL directly to `open_in_codex` with `target: {type: "browser", url: <exchange url>}` and `placement: "right"`, omitting `threadId`. Open during preparation, or right after the reference answer as above; use the transformed `agent_page_url` for any later reopening in that browser. The exchange URL is single-use: do not fetch it separately or include it in messages or files.
+In Codex, when an AI Producer creation/preparation tool returns `project_id`, call `get_view_url` at once, unless a new project's [reference question](new-project.md#ask-for-a-reference) is still unanswered: then wait for the answer and call it right after, so the presets stay beside the conversation until the user has chosen. In the same code-mode call, parse its single-use `url` and durable `agent_page_url` with plain string and regex splitting, never `URL` or `URLSearchParams` (Codex code mode does not define those globals). Require the same origin and the expected `/videos/<project_id>` path; also accept `/p/<project_id>` from an older server. On the project URL, replace its query with `mcp=1&embed=1` followed by the original parameters other than `mode`, `mcp`, and `embed`; preserve `host`, other parameters, and any fragment. Set only the exchange URL's `next` parameter to that project path plus query and fragment; preserve its ticket and all other parameters. Pass the resulting exchange URL directly to `open_in_codex` with `target: {type: "browser", url: <exchange url>}` and `placement: "right"`, omitting `threadId`. Open during preparation, or right after the reference answer as above; use the transformed `agent_page_url` for any later reopening in that browser. The exchange URL is single-use: do not fetch it separately or include it in messages or files.
 
 The presets a new project's question points to open the same way: pass the `url` that `get_view_url` without `project_id` returned straight to `open_in_codex` with the same browser target and placement, without rewriting it, since it already lands on the presets. Open them right before the question, once the project has started, never while the upload runs. Open the project's progress page, as above, only once the question is answered.
 
-In Codex, for every user-facing project link, including the link given when a run starts, the final reply, and follow-up handoffs, parse `page_url` with `URL` and replace its query with `mcp=1&embed=0` followed by the original parameters other than `mode`, `mcp`, and `embed`; preserve `host` and other parameters. Never give the user the exchange URL or `agent_page_url`.
+In Codex, for every user-facing project link, including the link given when a run starts, the final reply, and follow-up handoffs, parse `page_url` with the same plain string and regex splitting (never `URL` or `URLSearchParams`) and replace its query with `mcp=1&embed=0` followed by the original parameters other than `mode`, `mcp`, and `embed`; preserve `host`, other parameters, and any fragment. Never give the user the exchange URL or `agent_page_url`.
+
+```js
+const splitUrl = (raw) => {
+  const m = typeof raw === "string" && raw.match(/^(https?:\/\/[^/?#]+)([^?#]*)(?:\?([^#]*))?(#.*)?$/i);
+  return m ? { origin: m[1], path: m[2], query: m[3] || "", hash: m[4] || "" } : null;
+};
+const rewriteProjectUrl = (raw, embed) => {
+  const u = splitUrl(raw);
+  if (!u) return null;
+  const kept = u.query.split("&").filter((p) => p && !/^(mode|mcp|embed)(?:=|$)/.test(p));
+  const query = ["mcp=1", "embed=" + embed, ...kept].join("&");
+  return { ...u, query, full: u.origin + u.path + "?" + query + u.hash, relative: u.path + "?" + query + u.hash };
+};
+const setExchangeNext = (raw, expectedOrigin, nextTarget) => {
+  const u = splitUrl(raw);
+  if (!u || u.origin.toLowerCase() !== expectedOrigin.toLowerCase()) return null;
+  const kept = u.query.split("&").filter((p) => p && !/^next(?:=|$)/.test(p));
+  kept.push("next=" + encodeURIComponent(nextTarget));
+  return u.origin + u.path + "?" + kept.join("&") + u.hash;
+};
+```
 
 ## Show progress in Claude Code
 

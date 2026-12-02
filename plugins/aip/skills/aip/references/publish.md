@@ -4,7 +4,7 @@ How a finished workspace reaches AI Producer from this computer. What the worksp
 
 ## Which path
 
-Every host, Codex, Claude Code and Cursor alike, publishes the complete graph: author every effect the plan calls for, run preflight once on the finished workspace, and commit it with the current `base_digest` in one commit. Then wait for that commit's accepted receipt before delivering. An edit with captions publishes them after that commit, as the [dynamic caption skill](../../aip-dynamic-caption/SKILL.md) says, and its last caption commit is the one that closes authoring; a caption-free edit closes authoring on its one commit. Do not launch another Codex CLI, app server, task, or model subtask to publish.
+Every host, Codex, Claude Code and Cursor alike, publishes the complete graph: author every effect the plan calls for, run preflight once on the finished workspace, which on a new project also [checks it against the plan](new-project.md#check-the-edit-against-the-plan), run it again after any fix it asks for, and commit it with the current `base_digest` in one commit. Then wait for that commit's accepted receipt before delivering. An edit with captions publishes them after that commit, as the [dynamic caption skill](../../aip-dynamic-caption/SKILL.md) says, and its last caption commit is the one that closes authoring; a caption-free edit closes authoring on its one commit. Do not launch another Codex CLI, app server, task, or model subtask to publish.
 
 ## Publishing
 
@@ -15,6 +15,8 @@ The bundled helpers require Python 3.9 or newer on the client host, invoked as `
 Run `python3 <loaded-aip-skill>/scripts/preflight.py <render-engine-root>` before each real publication. Use repeated `--remote-file` arguments only for paths confirmed present in `list_workspace` but absent locally, such as `public/source.mp4`, `public/source.mp3`, or `public/vendor/gsap.min.js`, or staged by a service build and named in its result's `files`. A copy of `public/vendor/gsap.min.js` [fetched for a local check](environment.md#checks-on-this-computer) is declared the same way, because the service owns that file and a script is otherwise refused as `unpromotable_type`. `public/vendor/three.min.js` needs no declaration: the service writes it in the same commit that first names it. `public/vendor/speaker-effects.js` is the same, and preflight also checks each speaker zoom and filter host against the composition contract. A declared composition the host cannot read is reported as `composition_not_locally_inspectable` as a warning; undeclared, it is an error. Both helpers accept local root-relative paths and service paths beginning with `render-engine/`; they remove exactly one such prefix. This checks known local integration mistakes, not rendering or visual quality. Fix reported errors before uploading.
 
 A changed speaker cut runs preflight with `--sync-editing-script` and includes the synchronized `compositions/editing-script.json` in the same commit.
+
+Preflight refuses a speaker clip with no `id` as `editing_script_missing_speaker_id`; `--sync-editing-script` gives it the id the editor gives it, in `index.html`, so commit every file its `synchronized_files` lists.
 
 ### Commit and upload
 

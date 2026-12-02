@@ -39,14 +39,16 @@ The host in `index.html` carries the output window:
         muted playsinline data-volume="0"></video>
     </div>
     <script>
-      const root = document.querySelector('[data-composition-id="example-pip"]');
-      const frame = root.querySelector('.speaker-pip-frame');
-      const tl = gsap.timeline({ paused: true });
-      const full = { left: 0, top: 0, width: 1080, height: 1920, borderRadius: 0 };
-      const pip = { left: 120, top: 984, width: 840, height: 840, borderRadius: 32 };
-      tl.to(frame, { ...pip, duration: 0.6, ease: 'power2.inOut' }, 0);
-      tl.to(frame, { ...full, duration: 0.6, ease: 'power2.inOut' }, 5.9);
-      window.__timelines['example-pip'] = tl;
+      (() => {
+        const root = document.querySelector('[data-composition-id="example-pip"]');
+        const frame = root.querySelector('.speaker-pip-frame');
+        const tl = gsap.timeline({ paused: true });
+        const full = { left: 0, top: 0, width: 1080, height: 1920, borderRadius: 0 };
+        const pip = { left: 120, top: 984, width: 840, height: 840, borderRadius: 32 };
+        tl.to(frame, { ...pip, duration: 0.6, ease: 'power2.inOut' }, 0);
+        tl.to(frame, { ...full, duration: 0.6, ease: 'power2.inOut' }, 5.9);
+        window.__timelines['example-pip'] = tl;
+      })();
     </script>
   </div>
 </template>
