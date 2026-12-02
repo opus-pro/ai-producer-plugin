@@ -17,7 +17,7 @@ Decide this once, before step 1. A conversation has a computer behind it when yo
 
 - **With a computer**, steps 1 to 3 run as written. Then hand over: carry the user's video and goal straight into the aip skill's new-project flow, which uploads the video, starts the project, and goes on to edit it. Steps 4 to 6 below do not apply; do not use the attachment tool there.
 - **Cursor without command or file access:** tell the user this chat needs access to their video files and editing workspace. Ask them to switch to Agent mode with command and file access enabled, then resume setup. Stop here until that access is available; do not use the ChatGPT attachment-only flow or `start_project_from_attachment` in Cursor.
-- **ChatGPT Chat without a computer**, all six steps apply. The video reaches AI Producer only as an attachment the server downloads, through `start_project_from_attachment`. Never ask the user to run a command, open a terminal, or upload from a computer of yours, and do not sign an upload.
+- **ChatGPT Chat without a computer**, all six steps apply. The video reaches AI Producer only as an attachment the server downloads: through `start_project_from_attachment` for one video, or, when the user attached several for one edit and `upload_attachment` is among your tools, through `upload_attachment` for each and then one `start_transcribe_project`. Never ask the user to run a command, open a terminal, or upload from a computer of yours, and do not sign an upload.
 
 ## 1. Is AI Producer already connected?
 
@@ -55,13 +55,13 @@ When the user says they have connected, call `get_pricing` again. Only its answe
 
 Ask for two things in one short message: one video, attached to the conversation, and one sentence on what they want from it, such as a 60-second highlight with captions. If the conversation already holds a video and a goal, use them and ask nothing. If it holds one of the two, ask only for the other.
 
-That is the whole intake. Do not ask about style, captions, music, branding, or reference images here: the aip skill settles those when the edit starts. One video per project; when the user attaches several, ask which to start with.
+That is the whole intake. Do not ask about style, captions, music, branding, or reference images here: the aip skill settles those when the edit starts. Several videos the user attached for one edit make one project: with a computer, the aip skill starts it from all of them; in ChatGPT Chat, when `upload_attachment` is among your tools, step 5 does. Without `upload_attachment` in Chat, one project takes one video, so ask which to start with.
 
 ## 4. Before you submit
 
 Whether the video can be used is the service's to decide: its format, length, and size limits are checked when it is submitted, and a refusal says which one failed. Do not measure, transcode, or second-guess the video yourself, and do not quote limits from memory.
 
-What starting costs is read from the `get_pricing` answer you kept, never from memory: the `start_project_from_attachment` row together with the billing detail. Follow the aip skill's pricing rule. When starting can charge this user, tell them in plain words what getting the video ready costs before you submit, and that the service measures the video's length to price it; when a daily quota may cover it first, say so. When it is free, say nothing about money.
+What starting costs is read from the `get_pricing` answer you kept, never from memory: the `start_project_from_attachment` row, or the `start_transcribe_project` row for several videos, together with the billing detail. Follow the aip skill's pricing rule. When starting can charge this user, tell them in plain words what getting the video ready costs before you submit, and that the service measures the video's length to price it; when a daily quota may cover it first, say so. When it is free, say nothing about money.
 
 ## 5. Submit
 
@@ -73,6 +73,8 @@ Call `start_project_from_attachment` once:
 
 The call downloads the whole video before it answers, so it can take a while. Wait for it. Only an answer carrying `project_id` and `task_id` means the project exists; until then, say nothing about a project.
 
+For several videos for one edit, call `upload_attachment` once for each attached video, with that video's `file`; each answers a `video_ref` and creates no project. Then call `start_transcribe_project` once with `video_refs` listing every answered video in the user's order, the main video of the person talking first, and `prompt` and `aspect_ratio` as above. Its answer is the project's start, read like the one above. Hand over as step 6 says in that same reply: do not wait for preparation to finish, poll its task, or end the reply on the videos still being prepared, because preparing runs on without this conversation and the edit happens in another one. A refusal from either is handled the same way as below; a refused `upload_attachment` is retried for that one video, never by starting from the others. An `upload_attachment` call that ends with no answer started no project and charged nothing: keep the `video_ref`s already answered and call it once more for that one video; the no-answer rule below is for `start_transcribe_project` alone.
+
 When it is refused, act on what the refusal says, once, and do not repeat the same call unchanged:
 
 - **The attachment could not be downloaded** (no file arrived, or its address was refused): resending the same call fails the same way. Give the user both ways forward: attach the video again from ChatGPT on the web, or upload it on the AI Producer website and continue there.
@@ -80,6 +82,7 @@ When it is refused, act on what the refusal says, once, and do not repeat the sa
 - **Credits, free usage, or the day's project limit:** say what ran out and when it resets, and pass on a top-up or upgrade link when the refusal carries one. Nothing was charged.
 - **Busy, or a download that broke off and is marked retryable:** wait the time the refusal gives, then try once more. A second failure gets the same two ways forward as an attachment that could not be downloaded.
 - **The connection needs to sign in again:** go back to the connect step in step 1.
+- **`canvas_choice_needed`** (several videos shot in different orientations, and the user named no shape): nothing has started and nothing was charged, and the answer lists the canvas options. Ask the user as that answer says, then call `start_transcribe_project` once more with the same `video_refs` and other arguments, plus `aspect_ratio` set to the option they choose. The stored videos are still there: do not call `upload_attachment` again.
 - **Any other refusal:** say the project was not started and nothing was charged, unless the refusal says otherwise, and offer to try again later.
 
 A call that ends with no answer at all, because it timed out or the connection dropped, is not a refusal: the project may have started anyway. Do not call again, and do not say it failed or that nothing was charged. Look for it with `list_projects`; a project for this video that appeared since you submitted is the one, so continue to step 6 with its link. If none is there yet, tell the user the start may still be going through and that the AI Producer website will show the project once it has. When they ask to try again, look with `list_projects` once more; if it is still not there, tell them that a start which did go through would make a second project, which can be charged again, and submit again only when they say to go ahead knowing that.

@@ -31,7 +31,7 @@ When the row has a `source_id`, the host also carries `data-source-id="<source_i
 
 Publish the caption moments with their hosts in `index.html`, the synchronized EditingScript and the font files. One commit carries at most 200 files and at most 256 KiB of inline `content` in all, so a long video's captions go out over several commits in timeline order: each mounts only the caption hosts whose files it or an earlier commit carried, and only the last one closes authoring.
 
-The EditingScript sync refuses a cut change while caption moments are mounted (`editing_script_mounted_captions_require_rebake`), because their timing belongs to the old cut. To recut a captioned project, take the caption hosts out of `index.html` and drop their files from the next commit, make the cut, run the script again and write the captions afresh. A project whose captions the service built earlier, a `narrator-captions` host, keeps them, as [service-built captions](references/service-captions.md) says, until the user asks to change its captions or its cut; then replace that layer the same way.
+The sync refuses a cut it cannot carry the mounted captions through (`editing_script_mounted_captions_require_rebake`); its `captions` list names the moments to write again, and without that list every caption moment needs it. Take those hosts out of `index.html` and drop their files from the next commit, make the cut, run the script again and write those moments afresh. On a project cut from several videos, a recut keeps every mounted caption moment it does not land inside: the sync moves the moment's host to where its anchor plays on the new cut, and ends it at a cut that now trims the hold after its last word. Run the script with `--missing` after such a cut: its `moments` are only the speech no mounted caption moment covers, each under an id no mounted moment uses. Write the rows over the moments you took out and over speech the cut added; any other row is speech the edit already leaves uncaptioned, so leave it so. A project whose captions the service built earlier, a `narrator-captions` host, keeps them, as [service-built captions](references/service-captions.md) says, until the user asks to change its captions or its cut; then replace that layer the same way.
 
 ## A caption moment
 
@@ -49,13 +49,15 @@ The EditingScript sync refuses a cut change while caption moments are mounted (`
     <div class="cue" data-in="0" data-out="0.82">What do you like</div>
     <div class="cue" data-in="0.82" data-out="1.9">about using Opus</div>
     <script>
-      const root = document.querySelector('[data-composition-id="captions-01"]');
-      const tl = gsap.timeline({ paused: true });
-      root.querySelectorAll(".cue").forEach((cue) => {
-        tl.set(cue, { visibility: "visible" }, Number(cue.dataset.in));
-        tl.set(cue, { visibility: "hidden" }, Number(cue.dataset.out));
-      });
-      window.__timelines["captions-01"] = tl;
+      (() => {
+        const root = document.querySelector('[data-composition-id="captions-01"]');
+        const tl = gsap.timeline({ paused: true });
+        root.querySelectorAll(".cue").forEach((cue) => {
+          tl.set(cue, { visibility: "visible" }, Number(cue.dataset.in));
+          tl.set(cue, { visibility: "hidden" }, Number(cue.dataset.out));
+        });
+        window.__timelines["captions-01"] = tl;
+      })();
     </script>
   </div>
 </template>

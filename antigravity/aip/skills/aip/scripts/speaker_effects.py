@@ -8,6 +8,7 @@ function the engine calls every frame; when Node is available, `sample` runs eac
 the way the service's commit check does and reports what the engine would not draw.
 """
 
+from decimal import Decimal
 import json
 import math
 import re
@@ -19,6 +20,9 @@ TRACKS = {"zoom": "20", "filter": "21"}
 MAX_SCALE = 3.0
 MAX_RAMP = 10.0
 ANCHOR_TOLERANCE = 0.02
+# A host the service hid after a cut removed its span: it plays
+# nothing, so its anchor and window no longer describe the cut.
+HIDDEN_HOST_STYLE = re.compile(r"(?:^|;)\s*display\s*:\s*none\s*(?=;|$)", re.I)
 
 MOTION_NAME = re.compile(r"^[a-z0-9-]{1,40}$")
 PARAM_NAME = re.compile(r"^[a-z][a-zA-Z0-9]{0,15}$")
@@ -156,11 +160,17 @@ def _host_codes(attrs, clips):
         return codes, None  # the timing check reports the attribute itself
     codes.extend(_value_codes(kind, attrs, duration))
     anchor = _number(attrs.get("data-src-anchor"))
+    hidden = HIDDEN_HOST_STYLE.search(attrs.get("style") or "") is not None
     if anchor is None:
         codes.append("speaker_effect_anchor_missing")
-    elif _anchor_mismatch(attrs, clips) is not None:
+    elif not hidden and _anchor_mismatch(attrs, clips) is not None:
         codes.append("speaker_effect_anchor_mismatch")
-    return codes, (_lane(kind, attrs), start, start + duration)
+    if hidden:
+        return codes, None
+    # Sum the decimals the attributes wrote, not their floats: a cut that moves a host can leave
+    # a start and duration whose float sum runs past the next host's start, which they only touch.
+    exact_start = Decimal(repr(start))
+    return codes, (_lane(kind, attrs), exact_start, exact_start + Decimal(repr(duration)))
 
 
 def _anchor_mismatch(attrs, clips):

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Synchronize a fetched EditingScript with the speaker cut in index.html, offline.
 
-Only the AV and caption projections change. Unsupported media clocks or a mounted
-caption renderer that would need rebaking are refused before any file is written.
+Only the AV and caption projections change, and the caption moments a cut carries
+(caption_carry.py). Unsupported media clocks are refused before any file is written.
 
 A project cut from several videos (a valid `sources` list of two or more) is synced
 file by file: each speaker clip's file is the video its `src` names, every bound and
@@ -23,6 +23,11 @@ import re
 import tempfile
 from urllib.parse import unquote, urlsplit
 
+from caption_word_ids import DuplicateWordId, refusal_fields, with_unique_word_ids
+from export_length import DELETED_ATTR, appended_footage_end as _appended_footage_end, video_src as _video_src
+from caption_carry import REBAKE, carry_captions, caption_refusal_fields, names_captions, service_captions
+from speaker_clip_ids import name_speaker_clips
+
 
 EDITING_SCRIPT = "compositions/editing-script.json"
 AV_TRACK_ID = "t-av"
@@ -32,7 +37,7 @@ TIMES = ("srcStart", "srcEnd", "timelineIn", "timelineOut")
 MAX_WORKSPACE_TEXT_BYTES = 32 * 1024 * 1024
 TIMING_TOLERANCE_MS = Decimal("1")
 # A source video's proxy is `<stem>.mp4` and its full-res file of record `<stem>_full.mp4`;
-# its recorded voice is `<stem>.mp3` (the service's `source_media_stem` and `span_media_paths`).
+# its recorded voice is `<stem>.mp3`.
 SOURCE_VIDEO_EXTENSION = ".mp4"
 FULL_RES_SUFFIX = "_full"
 VOICE_EXTENSION = ".mp3"
@@ -169,8 +174,7 @@ def _media_paths(sources):
 # Elements HTML never closes, so they never enclose a later element.
 VOID_TAGS = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
                        "source", "track", "wbr"})
-# The editor's soft delete: the element stays in the page, hidden, and plays nothing.
-DELETED_ATTR = "data-aip-deleted"
+
 
 
 class _Document(HTMLParser):
@@ -178,29 +182,36 @@ class _Document(HTMLParser):
         super().__init__()
         self.elements = []
         self.templates = 0
-        # Open elements as (tag, is_stage, is_host), so a video knows whether it sits under
-        # #stage and whether a visual host or a composition owns it, or a deleted element holds it.
+        # Open elements as (tag, is_stage, is_host, attrs), so a video knows whether it sits under
+        # #stage and whether a visual host or a composition owns it, or a deleted element holds it,
+        # and a direct <source> child attaches to its parent <video>.
         self.open = []
         self.root_videos = []
+        self.stage_children = []
+        self.video_sources = {}
 
     def handle_starttag(self, tag, attrs):
         keys = [key for key, _ in attrs]
         _require(len(set(keys)) == len(keys), "editing_script_duplicate_attribute")
         if tag == "template":
             self.templates += 1
+        attrs = dict(attrs)
         if not self.templates:
-            attrs = dict(attrs)
             self.elements.append((tag, attrs))
             if tag == "video" and self._in_stage_outside_hosts():
                 self.root_videos.append(attrs)
+            if self.open and self.open[-1][1]:
+                self.stage_children.append((tag, attrs))
+            if tag == "source" and self.open and self.open[-1][0] == "video" and self.open[-1][3] is not None:
+                self.video_sources.setdefault(id(self.open[-1][3]), []).append(attrs.get("src"))
         if tag not in VOID_TAGS:
-            attrs = dict(attrs)
             self.open.append((tag, attrs.get("id") == "stage",
                               "visual-host" in (attrs.get("class") or "").split()
-                              or "data-composition-src" in attrs or DELETED_ATTR in attrs))
+                              or "data-composition-src" in attrs or DELETED_ATTR in attrs,
+                              None if self.templates else attrs))
 
     def _in_stage_outside_hosts(self):
-        for _, is_stage, is_host in reversed(self.open):
+        for _, is_stage, is_host, _ in reversed(self.open):
             if is_stage:
                 return True
             if is_host:
@@ -248,7 +259,7 @@ def _speaker_cut(html, source, sources=None):
              "editing_script_invalid_stage")
     total = _decimal_milliseconds(stage.get("data-duration"))
     video_path = _local_path(source["path"])
-    lanes, files = {}, {}
+    lanes, files, unsplit = {}, {}, {}
     for tag in ("video", "audio"):
         key = "speaker" if tag == "video" else "speaker-audio"
         candidates = [attrs for item_tag, attrs in elements if item_tag == tag
@@ -259,6 +270,7 @@ def _speaker_cut(html, source, sources=None):
         ids = [attrs.get("id") for attrs in candidates]
         _require(all(ids) and len(set(ids)) == len(ids), "editing_script_duplicate_speaker_id")
         single = len(candidates) == 1 and "speaker-clip" not in candidates[0].get("class", "").split()
+        unsplit[tag] = single
         lane, lane_files = [], []
         for attrs in candidates:
             _require(single or "speaker-clip" in (attrs.get("class") or "").split(),
@@ -312,42 +324,18 @@ def _speaker_cut(html, source, sources=None):
         cursor += duration_ms
         raw_cursor += duration
         previous_source_end[file] = source_start + duration
-    speaker_sources = {attrs.get("src") for tag, attrs in elements if tag == "video"
+    speaker_sources = {_video_src(attrs, document.video_sources) for tag, attrs in elements if tag == "video"
                        and (attrs.get("id") == "speaker" or "speaker-clip" in (attrs.get("class") or "").split())}
-    # A stage longer than the voice is the length only when footage appended after the voice
-    # runs to it, which is when the export plays that far.
+    # A stage longer than the voice is the length only when the picture the export plays past
+    # the voice runs to it: footage after the voice, or a closing image, element or card.
     extended = (total > raw_cursor + TIMING_TOLERANCE_MS
-                and _appended_footage_end(document.root_videos, speaker_sources) + TIMING_TOLERANCE_MS >= total)
-    _require((abs(raw_cursor - total) <= TIMING_TOLERANCE_MS or extended) and total > 0,
+                and _appended_footage_end(document, speaker_sources) + TIMING_TOLERANCE_MS >= total)
+    _require(total > 0, "editing_script_duration_mismatch")
+    # The export of a split lane runs as long as its clips and any footage after them, whatever
+    # the stage says, so only an unsplit `#speaker`, whose export plays to the stage, is held to it.
+    _require(not unsplit["video"] or abs(raw_cursor - total) <= TIMING_TOLERANCE_MS or extended,
              "editing_script_duration_mismatch")
     return clips, elements
-
-
-def _is_recording_file(src):
-    """Source #1's files sit directly in public/ (source.mp4, source_full.mp4, source_speaker1.mp4,
-    ...). A later video's sit in public/sources/ and are footage like any other clip's file."""
-    return src.startswith("public/source") and not src.startswith("public/sources/")
-
-
-def _appended_footage_end(root_videos, speaker_sources):
-    """The end of the last root footage clip, or 0: the service's appended-footage rule
-    (a timed `<video class="clip">` under #stage, in no visual host or composition, that is
-    neither the speaker nor source #1's recording, carries no `data-hf-id`, and was not deleted
-    in the editor)."""
-    end = Decimal(0)
-    for attrs in root_videos:
-        src = (attrs.get("src") or "").strip()
-        if ("clip" not in (attrs.get("class") or "").split() or "data-hf-id" in attrs
-                or DELETED_ATTR in attrs or not src or src in speaker_sources or _is_recording_file(src)):
-            continue
-        try:
-            start = _decimal_milliseconds(attrs.get("data-start"))
-            duration = _decimal_milliseconds(attrs.get("data-duration"))
-        except ValueError:
-            continue
-        if start >= 0 and duration > 0:
-            end = max(end, start + duration)
-    return end
 
 
 def _source_clock(doc):
@@ -424,7 +412,8 @@ def _validate_document(doc):
                                      "editing_script_unsupported_source")
                         if files is not None:
                             _require(word.get("sourceId") in files, "editing_script_record_file_unplaced")
-                        _require(word["id"] not in seen, "editing_script_duplicate_word_id")
+                        if word["id"] in seen:
+                            raise DuplicateWordId(word["id"])
                         seen.add(word["id"])
 
 
@@ -677,25 +666,24 @@ def _sync_captions(track, clips, multi=False):
 
 
 def _mounted_captions(elements):
-    for _, attrs in elements:
-        identifier = attrs.get("data-composition-id", "")
-        path = attrs.get("data-composition-src", "")
-        if (identifier == "narrator-captions" or "narrator_captions" in path
-                or "caption-word" in (attrs.get("class") or "").split()):
-            return True
-        if re.search(r"(?:^|[-_/])captions?(?:[-_/.]|$)", identifier + "/" + path, re.I):
-            return True
-    return False
+    return any(service_captions(attrs) or names_captions(attrs) for _, attrs in elements)
 
 
-def synchronize(html, existing_doc):
+def synchronize(html, existing_doc, repair_word_ids=True, carry=False):
     """Return a synced copy; input ownership and every unrelated track survive.
+
+    Caption word ids two words share are repaired first (caption_word_ids.py) unless
+    `repair_word_ids` is false, as Desktop's version-1 cut rules require; a repair
+    with captions mounted asks for their rebake.
 
     Words use their immutable source anchors. A cut through a phrase does not
     make later words inherit the first word's clip. Leading boundary words whose
     source start was removed collapse; a retained word ends at its clip boundary.
     A word spanning two kept intervals is ambiguous and is refused.
+    With `carry` it returns (document, html, moved ids), on several videos with captions carried (caption_carry.py).
     """
+    received = existing_doc
+    existing_doc, moved = with_unique_word_ids(existing_doc) if repair_word_ids else (existing_doc, ())
     _validate_document(existing_doc)
     sources = _sources(existing_doc)
     multi = sources is not None
@@ -713,17 +701,22 @@ def synchronize(html, existing_doc):
         # caption rebake when every rendered word keeps its existing placement.
         # Leave that presentation intact instead of normalizing phrase windows.
         new_captions = deepcopy(captions)
-    if new_captions != captions:
-        _require(not _mounted_captions(elements), "editing_script_mounted_captions_require_rebake")
+    carried = (html, [])
+    if carry and multi and av is not None and not moved:
+        carried = carry_captions(html, elements, _caption_spans(_playing(av), multi), _caption_spans(clips, multi),
+                                 captions, new_captions)
+    elif new_captions != captions or moved:
+        # A mounted renderer still names a repaired word by its old id.
+        _require(not _mounted_captions(elements), REBAKE)
     result = deepcopy(existing_doc)
     result["tracks"] = [new_av if track["type"] == "av" else new_captions
                         if track["type"] == "captions" else deepcopy(track)
                         for track in existing_doc["tracks"]]
     if av is None:
         result["tracks"].append(new_av)
-    if result != existing_doc:
+    if result != received:
         result["rev"] += 1
-    return result
+    return (result,) + carried if carry else result
 
 
 def _unique_object(pairs):
@@ -744,7 +737,9 @@ def _read_workspace(root):
     try:
         _require(path.stat().st_size <= MAX_WORKSPACE_TEXT_BYTES
                  and index.stat().st_size <= MAX_WORKSPACE_TEXT_BYTES, "editing_script_workspace_too_large")
-        html = index.read_text(encoding="utf-8")
+        # Newlines as written, so naming the speaker clips changes no other byte.
+        with index.open(encoding="utf-8", newline="") as source:
+            html = source.read()
         document = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_object,
                               parse_constant=lambda _: (_ for _ in ()).throw(ValueError("invalid JSON number")))
     except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
@@ -752,10 +747,10 @@ def _read_workspace(root):
     return path, html, document
 
 
-def _report(document, changed):
+def _report(document, files):
     av = next(track for track in document["tracks"] if track["type"] == "av")
     captions = next(track for track in document["tracks"] if track["type"] == "captions")
-    return {"changed": changed, "files": [EDITING_SCRIPT] if changed else [],
+    return {"changed": bool(files), "files": files,
             "av_clips": len(_playing(av)),
             "caption_words": sum(len(segment["words"]) for section in captions["items"]
                                  for segment in section["segments"])}
@@ -764,31 +759,56 @@ def _report(document, changed):
 def validate_workspace(root):
     """Refuse an unsupported or stale workspace; never write while validating."""
     _, html, document = _read_workspace(root)
-    result = synchronize(html, document)
-    _require(result == document, "editing_script_out_of_sync")
-    return _report(document, False)
+    named_html, named = name_speaker_clips(html)
+    result, carried, _ = synchronize(named_html, document, carry=True)
+    _require(not named, "editing_script_missing_speaker_id")
+    _require(result == document and carried == named_html, "editing_script_out_of_sync")
+    return _report(document, [])
+
+
+def _staged(path, text, newline):
+    """A fsynced temporary file beside `path` holding `text`."""
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline=newline, dir=path.parent,
+                                         prefix="." + path.stem + "-", suffix=".tmp", delete=False) as output:
+            temporary = Path(output.name)
+            output.write(text)
+            output.flush()
+            os.fsync(output.fileno())
+    except BaseException:
+        if temporary is not None and temporary.exists():
+            temporary.unlink()
+        raise
+    return temporary
 
 
 def sync_workspace(root):
-    """Atomically update only the EditingScript and return a count-only report."""
+    """Name the speaker clips in index.html and synchronize the EditingScript with its cut. Writes
+    only what changed, and only once the whole sync has succeeded. Returns a count-only report
+    whose `files` lists each file written."""
     path, html, document = _read_workspace(root)
-    result = synchronize(html, document)
-    changed = result != document
-    if changed:
-        temporary = None
-        try:
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
-                                             prefix=".editing-script-", suffix=".tmp", delete=False) as output:
-                temporary = Path(output.name)
-                json.dump(result, output, ensure_ascii=False, indent=2, allow_nan=False)
-                output.write("\n")
-                output.flush()
-                os.fsync(output.fileno())
-            os.replace(str(temporary), str(path))
-        finally:
-            if temporary is not None and temporary.exists():
+    named_html, named = name_speaker_clips(html)
+    result, carried, moved = synchronize(named_html, document, carry=True)
+    writes = []
+    if result != document:
+        text = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+        writes.append((EDITING_SCRIPT, path, text, None))
+    if carried != html:
+        writes.append(("index.html", Path(root).resolve() / "index.html", carried, ""))
+    staged = []
+    try:
+        for _, target, text, newline in writes:
+            staged.append((_staged(target, text, newline), target))
+        # index.html first: a carry is read against the old cut, so a half-done write is refused next time.
+        for temporary, target in reversed(staged):
+            os.replace(str(temporary), str(target))
+    finally:
+        for temporary, _ in staged:
+            if temporary.exists():
                 temporary.unlink()
-    return _report(result, changed)
+    report = _report(result, [name for name, _, _, _ in writes])
+    return dict(report, moved_captions=moved) if moved else report
 
 
 def main():
@@ -799,7 +819,7 @@ def main():
     try:
         report = validate_workspace(args.workspace) if args.check else sync_workspace(args.workspace)
     except ValueError as exc:
-        print(json.dumps({"ok": False, "code": str(exc)}))
+        print(json.dumps({"ok": False, "code": str(exc), **refusal_fields(exc), **caption_refusal_fields(exc)}))
         return 1
     print(json.dumps({"ok": True, **report}))
     return 0

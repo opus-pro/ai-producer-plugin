@@ -594,6 +594,27 @@ def main(argv):
     index = build(args.reference, args.out)
     print(json.dumps({"beats": len(index["beats"]), "analyzed": index["analyzed"], "partial": index["partial"],
                       "contact_sheets": len(index["contact_sheets"]), "transition_pages": len(index["transition_pages"])}))
+    print("\n".join(beat_table(index)))
+
+
+def beat_table(index):
+    """The lines the default read prints after its JSON line, so reference-index.json need not be printed: each beat's
+    seconds and how it opens (the cut's kind, an analyzed window's start or a long shot's split), the transition kinds,
+    the cut rates and the sheets."""
+    kinds = {round(b["t"], 2): b["kind"] for page in index["transition_pages"] for b in page["boundaries"]}
+    starts = {a for a, _ in index["analyzed"]}
+    beats = []
+    for beat in index["beats"]:
+        a, b = beat["t"]
+        how = kinds.get(round(a, 2), "cut") if beat["cut"] else ("window" if a in starts else "split")
+        beats.append(f"{beat['n']} {a:g}-{b:g} {how}")
+    rate = index["cuts_per_minute"]
+    return [f"beats (n, seconds, how it opens: cut, flash or blur at a cut; window at an analyzed window's start; split "
+            f"of a long shot), each keyframes/beat-NN.jpg and strips/beat-NN.jpg: " + " | ".join(beats),
+            "transition kinds: " + ", ".join(f"{k} {v}" for k, v in index["transition_kinds"].items())
+            + f"; cuts a minute: {rate['whole']:g} whole, {rate['analyzed']:g} analyzed",
+            "contact sheets: " + ", ".join(index["contact_sheets"]) + "; transition pages: "
+            + (", ".join(page["file"] for page in index["transition_pages"]) or "none")]
 
 
 if __name__ == "__main__":

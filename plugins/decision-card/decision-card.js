@@ -175,7 +175,7 @@
   });
 
   // An ambiguous delivery stays pending; a timeout is not permission to send it again.
-  function post(text, done, image) {
+  function post(text, done) {
     var host = bridge();
     var helper = !canMessage && host && (host.sendFollowUpMessage || host.sendMessage);
     if (typeof helper === "function") {
@@ -188,9 +188,7 @@
       return;
     }
     if ((initialized && !canMessage) || !window.parent || window.parent === window) { done(false); return; }
-    var content = [{ type: "text", text: text }];
-    if (image) { content.unshift(image); }
-    var id = rpc("ui/message", { role: "user", content: content });
+    var id = rpc("ui/message", { role: "user", content: [{ type: "text", text: text }] });
     pending.set(id, done);
   }
 
@@ -308,7 +306,7 @@
           // Blank is a legal typed answer, and a typed answer is never restored, so a
           // field can say nothing about whether the card was already answered. Demanding
           // one here would discard a sent status on remount and let the user send twice.
-          if (isInput(group) || isImage(group) || isChipRow(group)) { return false; }
+          if (isInput(group) || isChipRow(group)) { return false; }
           return !state[group.id] || (group.select !== "multi" && !blankAllowed(group) && state[group.id].length !== 1);
         }))) { submission = null; }
     if (submission) { submission.text = selectionMessage(card); }
@@ -319,7 +317,7 @@
    *  a user who agrees with the current answer submits nothing and discards it. */
   function seed(card) {
     (card.components || []).forEach(function (group) {
-      if (!group || typeof group.id !== "string" || state[group.id] !== undefined || isImage(group)) { return; }
+      if (!group || typeof group.id !== "string" || state[group.id] !== undefined) { return; }
       if (isInput(group)) {
         state[group.id] = legalInput(group, group.value) && group.value !== "" ? [group.value] : [];
         return;
@@ -335,7 +333,7 @@
 
   /** Whether the card cannot be sent as it stands: mid-submission, or short an answer. */
   function sendBlocked(card) {
-    return !!(view.submission && view.submission.status === "pending") || imageBusy() || unanswered(card);
+    return !!(view.submission && view.submission.status === "pending") || unanswered(card);
   }
 
   /** Update selections in place so buffered and playing previews survive a pick. */
@@ -358,7 +356,7 @@
    *  does: a colour the receiving side cannot parse is worse sent than not sent. */
   function unanswered(card) {
     return (card.components || []).some(function (group) {
-      if (!group || typeof group.id !== "string" || isImage(group)) { return false; }
+      if (!group || typeof group.id !== "string") { return false; }
       // A field nobody can see is not a question, so it cannot be short an answer.
       if (isInput(group)) {
         return revealShown(card, group) && !legalInput(group, (state[group.id] || [])[0] || "");
@@ -368,8 +366,6 @@
   }
 
   function renderGroup(group) {
-    if (tabsOf(shown, group)) { return renderTabsGroup(group); }
-    if (isImage(group)) { return renderImage(group); }
     if (isInput(group)) {
       // Under a heading the heading names the field, so it is drawn full width without a label.
       return renderInput(group, sectionOf(group) !== null);
@@ -421,7 +417,7 @@
     // card's foot speaks only for the fields that are always on screen. A field under a
     // heading is the design's free-text box, which carries no such line.
     var typed = card.components.filter(function (group) {
-      return group && isInput(group) && !revealedElsewhere(group) && !tabsOf(card, group) && sectionOf(group) === null;
+      return group && isInput(group) && !revealedElsewhere(group) && sectionOf(group) === null;
     });
     var section = null;
     var sectionName = null;
@@ -449,11 +445,10 @@
       root.appendChild(el("p", "hint", typedHint(false) +
         (typed.some(function (group) { return group.kind === "color"; }) ? " " + COPY.colourHint : "")));
     }
-    // Saving the image is part of sending: the answer is read when the save returns.
-    if (sent || submitting || imageBusy()) {
+    if (sent || submitting) {
       // Every control that edits an answer, segment buttons included: one still live beside
       // "Sent" shows the user an answer the chat never received, with no way to send it.
-      root.querySelectorAll("input, textarea, button.seg, button.img, button.preset, button.chip").forEach(function (control) { control.disabled = true; });
+      root.querySelectorAll("input, textarea, button.seg, button.chip").forEach(function (control) { control.disabled = true; });
     }
     // The answered card says so IN the action row. A line appended under it would make the
     // document taller than the height the host measured before the click, and the overflow
@@ -465,22 +460,17 @@
     send.disabled = sendBlocked(card);
     var status = el("span", "sub", sent ? (filling ? COPY.filled : COPY.sent) :
       submitting ? COPY.waiting :
-      imageBusy() && !picking ? "Saving the image..." :
       view.submission ? (filling ? COPY.notFilled : COPY.rejected) : "");
     send.addEventListener("click", function () {
       if (send.disabled || (view.submission && view.submission.status !== "failed")) { return; }
       var submittedView = view;
-      // A picture is saved first, and a refused save sends nothing: the answer never names
-      // an image the server did not take.
-      withSavedImage(card, function () {
-        var text = selectionMessage(card);
-        submittedView.submission = { status: "pending", text: text };
-        save();
-        render();
-        post(text, function (ok) {
-          submittedView.submission.status = ok ? "sent" : "failed";
-          if (view === submittedView) { save(); render(); }
-        }, imageBlock());
+      var text = selectionMessage(card);
+      submittedView.submission = { status: "pending", text: text };
+      save();
+      render();
+      post(text, function (ok) {
+        submittedView.submission.status = ok ? "sent" : "failed";
+        if (view === submittedView) { save(); render(); }
       });
     });
     // An answered card drops the button rather than disabling it: the row then costs one
@@ -527,7 +517,7 @@
    *  as "no answer": the receiving contracts read an omitted feature list as EVERY toggle
    *  on, so a silent nothing would turn on exactly what the user just turned off. A server
    *  pick is named by its label alone and answered by its tokens, which stay verbatim
-   *  whatever language is around them; a typed field, an image, a question the caller wrote
+   *  whatever language is around them; a typed field, a question the caller wrote
    *  and the Fine cut example beside its typed field keep their id. The "Anything else?"
    *  words close the message raw, after a blank line, with no bullet or label: the user
    *  reads them as they typed them, and the server's guidance for "editing_preference" is
@@ -540,10 +530,6 @@
       var picked = state[group.id] || [];
       if (isChipRow(group)) { return; } // It only typed into its field, which answers for it.
       var head = "- " + (group.label || group.id) + " (" + group.id + "): ";
-      if (isImage(group)) {
-        lines.push(head + imageAnswer(group));
-        return;
-      }
       if (isInput(group)) {
         // A hidden conditional field was never asked, so it answers nothing even when the
         // user typed into it before moving the picker off the option that revealed it.
@@ -699,498 +685,6 @@
   }
 
 
-  /** A component the user answers with a picture. */
-  function isImage(group) { return group.kind === "image"; }
-
-  // The one picture this frame holds: { mime, bytes, data, sha256, url, status, path, task },
-  // where url is the data: URL of data that the thumbnail draws.
-  // status is "ready" (shrunk, not saved), "saving", "saved" or "failed" (the save was
-  // refused; the file is kept so a second send retries it).
-  var picture = null;
-  var picking = false;
-  var pickSeq = 0;
-  var imageNote = "";
-  var intent = false;
-  var canCallTools = false;
-  var canSendImage = false;
-
-  var IMAGE_UPLOAD_TOOL = "upload_reference_image";
-  var IMAGE_QUALITY = 0.85;
-  var PLUS_ICON = "M12 5v14M5 12h14";
-
-  /** Whether the frame can save a picture here. Without server tools it can only record intent. */
-  function imagePicker() { return canCallTools; }
-
-  /** An image group on this card, if any: the card has at most one reference image. */
-  function imageGroupOf(card) {
-    return ((card && card.components) || []).find(function (group) { return group && isImage(group); }) || null;
-  }
-
-  /** The picture's answer line, stated so the agent knows the path is staged, not accepted. */
-  function imageAnswer(group) {
-    if (tabAway(shown, group)) { return "not asked - the user described the look in words instead"; }
-    if (!imagePicker()) {
-      return intent ? "I'll attach a reference image" : "none - continue without one";
-    }
-    var saved = presetPick(group) || picture;
-    if (saved && saved.status === "saved") {
-      return group.id + "=" + saved.path + " (commit task " + saved.task + ", staged, not yet accepted)";
-    }
-    return "none - continue without one";
-  }
-
-  /** Whether the image half holds the card back: mid-shrink or mid-save. */
-  function imageBusy() {
-    return picking || !!(picture && picture.status === "saving") || !!(chosenPreset && chosenPreset.status === "saving");
-  }
-
-  function forgetPicture() { picture = null; }
-
-  function hex(buffer) {
-    return Array.prototype.map.call(new Uint8Array(buffer), function (byte) {
-      return ("0" + byte.toString(16)).slice(-2);
-    }).join("");
-  }
-
-  function base64(buffer) {
-    var bytes = new Uint8Array(buffer);
-    var out = "";
-    for (var i = 0; i < bytes.length; i += 32768) {
-      out += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
-    }
-    return window.btoa(out);
-  }
-
-  /** Decode through createImageBitmap where the frame has it, else through an image element. */
-  function decodeImage(file) {
-    if (typeof window.createImageBitmap === "function") { return window.createImageBitmap(file); }
-    return new Promise(function (resolve, reject) {
-      var reader = new window.FileReader();
-      reader.onerror = function () { reject(new Error("decode")); };
-      reader.onload = function () {
-        var img = document.createElement("img");
-        img.onload = function () { resolve(img); };
-        img.onerror = function () { reject(new Error("decode")); };
-        img.src = reader.result;
-      };
-      reader.readAsDataURL(file);
-    });
-  }
-
-  function encodeCanvas(canvas, type) {
-    return new Promise(function (resolve) { canvas.toBlob(resolve, type, IMAGE_QUALITY); });
-  }
-
-  /** Draw the picked file no larger than the component allows, as WebP, or JPEG where the
-   *  frame cannot encode WebP (it hands back PNG instead of failing). */
-  function shrinkImage(file, group) {
-    return decodeImage(file).then(function (source) {
-      var width = source.width || source.naturalWidth || 0;
-      var height = source.height || source.naturalHeight || 0;
-      if (!width || !height) { throw new Error("decode"); }
-      var scale = Math.min(1, group.max_long_side / Math.max(width, height));
-      var canvas = document.createElement("canvas");
-      canvas.width = Math.max(1, Math.round(width * scale));
-      canvas.height = Math.max(1, Math.round(height * scale));
-      canvas.getContext("2d").drawImage(source, 0, 0, canvas.width, canvas.height);
-      if (typeof source.close === "function") { source.close(); }
-      return encodeCanvas(canvas, "image/webp").then(function (blob) {
-        return blob && blob.type === "image/webp" ? blob : encodeCanvas(canvas, "image/jpeg");
-      });
-    }).then(function (blob) {
-      if (!blob || (blob.type !== "image/webp" && blob.type !== "image/jpeg")) { throw new Error("decode"); }
-      if (blob.size > group.max_bytes) { throw new Error("size"); }
-      return blob.arrayBuffer().then(function (buffer) {
-        return window.crypto.subtle.digest("SHA-256", buffer).then(function (digest) {
-          var data = base64(buffer);
-          return {
-            mime: blob.type, bytes: blob.size, data: data, sha256: hex(digest),
-            url: "data:" + blob.type + ";base64," + data, status: "ready", path: null, task: null
-          };
-        });
-      });
-    });
-  }
-
-  /** A picked file: checked against the accepted types, shrunk, and held. A cancelled
-   *  picker delivers no file and leaves the answer as it was. */
-  function adoptFile(group, file) {
-    if (!file || imageLocked()) { return; }
-    if ((group.accept || []).indexOf(file.type) < 0) {
-      imageNote = "Pick a PNG, JPEG or WebP image.";
-      render();
-      return;
-    }
-    var seq = ++pickSeq;
-    picking = true;
-    imageNote = "";
-    render();
-    shrinkImage(file, group).then(function (next) {
-      if (seq !== pickSeq) { return; }
-      picking = false;
-      imageNote = "";
-      forgetPicture();
-      // An upload and a preset are one choice: the new picture replaces a picked preset.
-      chosenPreset = null;
-      picture = next;
-      view.interacted = true;
-      render();
-    }, function (err) {
-      if (seq !== pickSeq) { return; }
-      picking = false;
-      imageNote = err && err.message === "size"
-        ? "This image is still too large after shrinking. Try a smaller one."
-        : "This file could not be read as an image. Try another.";
-      render();
-    });
-  }
-
-  /** A card mid-send or already sent has had its answer read, so the picture is fixed. */
-  function imageLocked() {
-    return !!(view.submission && view.submission.status !== "failed") || !!(picture && picture.status === "saving") ||
-      !!(chosenPreset && chosenPreset.status === "saving");
-  }
-
-  /** The tool's text block, as JSON where it is JSON and as its raw text where it is not. */
-  function toolBody(result) {
-    var content = result && Array.isArray(result.content) ? result.content : [];
-    var block = content.find(function (item) { return item && item.type === "text"; });
-    var text = block && typeof block.text === "string" ? block.text : "";
-    try { return { json: JSON.parse(text), text: text }; } catch (err) { return { json: null, text: text }; }
-  }
-
-  /** The saved result, if the tool's text block is one: it has to name the bytes sent. */
-  function uploadedImage(result) {
-    var saved = toolBody(result).json;
-    if (!saved || typeof saved.path !== "string" || typeof saved.task_id !== "string") { return null; }
-    return picture && saved.sha256 === picture.sha256 ? saved : null;
-  }
-
-  /** What the user is told when the server refuses the image, by the refusal's code. */
-  var REFUSAL_REASONS = {
-    invalid_base64: "The image did not arrive intact.",
-    image_digest_mismatch: "The image did not arrive intact.",
-    image_too_large: "The image is too large to save.",
-    image_type_mismatch: "The image type was not recognised.",
-    image_too_many_pixels: "The image has too many pixels to save.",
-    retry_commit: "The project is busy saving something else.",
-    locked_by_task: "The project is busy with another task.",
-    image_staging_unavailable: "Saving images is unavailable right now.",
-    preset_unavailable: "This example image is unavailable right now.",
-    unknown_preset: "This example image is no longer offered."
-  };
-
-  /** A host whose server does not serve the upload tool answers as if it did not exist:
-   *  the gate is closed there, which is the same as a host that relays no tools. */
-  function toolMissing(result, error, tool) {
-    var said = (error && error.message) || toolBody(result).text || "";
-    return said.indexOf("Tool " + (tool || IMAGE_UPLOAD_TOOL) + " not found") >= 0;
-  }
-
-  /**
-   * A refused save. A refusal the server calls retryable, and anything that is not a
-   * refusal at all (a lost reply, a transport error), keeps the file for the next send. A
-   * refusal of the image itself cannot succeed on retry, so the file is dropped and the
-   * user picks another. A missing tool turns the tile into the intent tile.
-   */
-  function refuseImage(held, result, error) {
-    if (toolMissing(result, error)) {
-      canCallTools = false;
-      forgetPicture();
-      imageNote = "";
-      render();
-      return;
-    }
-    var refusal = toolBody(result).json;
-    var coded = !!(refusal && typeof refusal.code === "string");
-    // The budget refusal names itself by next_action, as commit_workspace's does; a lock
-    // conflict by its next_data state, with the image already staged. Both are capacity,
-    // and the server names an image by its digest, so sending the same file again is safe.
-    var state = refusal && refusal.next_data && refusal.next_data.state;
-    var reason = (refusal && (REFUSAL_REASONS[refusal.code] || REFUSAL_REASONS[refusal.next_action] ||
-      REFUSAL_REASONS[state])) || "The image was not saved.";
-    if (coded && refusal.retryable !== true) {
-      forgetPicture();
-      imageNote = reason + " Pick another image, or send without one.";
-    } else {
-      held.status = "failed";
-      imageNote = reason + " It is still here: send again to retry, or remove it.";
-    }
-    render();
-  }
-
-  /**
-   * Save the picture into the project, then send. The answer never names an image the
-   * server has not accepted a write for: a refused save keeps the file and sends nothing,
-   * so the next press of the send button retries the save rather than the message.
-   */
-  function withSavedImage(card, proceed) {
-    var group = imageGroupOf(card);
-    // A closed tab is not asked: its picture stays in the frame and is neither saved nor sent.
-    if (!group || tabAway(card, group) || !imagePicker()) { proceed(); return; }
-    var preset = presetPick(group);
-    if (preset) {
-      if (preset.status === "saved") { proceed(); } else { withSavedPreset(card, preset, proceed); }
-      return;
-    }
-    if (!picture || picture.status === "saved") { proceed(); return; }
-    var held = picture;
-    held.status = "saving";
-    render();
-    var id = rpc("tools/call", {
-      name: IMAGE_UPLOAD_TOOL,
-      arguments: { project_id: card.project_id, mime_type: held.mime, data: held.data, sha256: held.sha256 }
-    });
-    pending.set(id, function (ok, result, error) {
-      if (picture !== held) { return; }
-      var saved = ok ? uploadedImage(result) : null;
-      if (!saved) {
-        refuseImage(held, result, error);
-        return;
-      }
-      imageNote = "";
-      held.status = "saved";
-      held.path = saved.path;
-      held.task = saved.task_id;
-      proceed();
-    });
-  }
-
-  /** The image block that travels with the answer, where the chat can show one. */
-  function imageBlock() {
-    return canSendImage && picture && picture.status === "saved" && !tabAway(shown, imageGroupOf(shown))
-      ? { type: "image", data: picture.data, mimeType: picture.mime }
-      : null;
-  }
-
-  function plusIcon() {
-    var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("aria-hidden", "true");
-    var path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    path.setAttribute("d", PLUS_ICON);
-    svg.appendChild(path);
-    return svg;
-  }
-
-  var PICTURE_BADGE = {
-    ready: "Saved when you send", saving: "Saving...", saved: "Saved", failed: "Not saved"
-  };
-
-  /** The tile row: the Upload tile first, or the picked picture with Replace and Remove.
-   *  BARE draws it with no box or heading, as a tab of a section that names it. */
-  function renderImage(group, bare) {
-    var box = el("div", bare ? "imgbare" : "group imggroup");
-    if (!bare) { box.appendChild(el("h2", null, group.label || group.id)); }
-    if (!imagePicker()) { return renderImageIntent(box, group); }
-    var file = document.createElement("input");
-    file.type = "file";
-    file.name = "f_" + group.id;
-    file.hidden = true;
-    file.setAttribute("accept", (group.accept || []).join(","));
-    file.addEventListener("change", function () {
-      var picked = file.files && file.files[0];
-      file.value = "";
-      adoptFile(group, picked);
-    });
-    box.appendChild(file);
-    var grid = el("div", "imgs");
-    if (picture) {
-      var cell = el("div", "imgcell");
-      cell.setAttribute("data-status", picture.status);
-      var thumb = document.createElement("img");
-      thumb.src = picture.url;
-      thumb.alt = "Your reference image";
-      cell.appendChild(thumb);
-      cell.appendChild(el("span", "badge", PICTURE_BADGE[picture.status] || ""));
-      grid.appendChild(cell);
-    } else {
-      var tile = el("button", "upload img");
-      tile.type = "button";
-      tile.setAttribute("aria-label", "Upload a reference image");
-      tile.appendChild(plusIcon());
-      tile.appendChild(el("span", null, picking ? "Reading..." : "Upload"));
-      tile.disabled = picking;
-      tile.addEventListener("click", function () { if (!imageLocked()) { file.click(); } });
-      grid.appendChild(tile);
-    }
-    renderPresets(group, grid);
-    box.appendChild(grid);
-    if (picture) { box.appendChild(renderImageActions(file)); }
-    if (imageNote) { box.appendChild(el("p", "warn", imageNote)); }
-    return box;
-  }
-
-  function renderImageActions(file) {
-    var row = el("div", "imgacts");
-    var replace = el("button", "img", "Replace");
-    replace.type = "button";
-    replace.addEventListener("click", function () { if (!imageLocked()) { file.click(); } });
-    var remove = el("button", "img", "Remove");
-    remove.type = "button";
-    remove.addEventListener("click", function () {
-      if (imageLocked()) { return; }
-      // A replacement still being read is part of what the user removed: it must not land after.
-      pickSeq++;
-      picking = false;
-      forgetPicture();
-      imageNote = "";
-      render();
-    });
-    replace.disabled = remove.disabled = imageLocked();
-    row.appendChild(replace);
-    row.appendChild(remove);
-    return row;
-  }
-
-  /** A host that cannot run the save: the tile records that the user will attach one in the
-   *  chat, which is intent, never an image. */
-  function renderImageIntent(box, group) {
-    var grid = el("div", "imgs");
-    var tile = el("button", "upload img");
-    tile.type = "button";
-    tile.setAttribute("aria-pressed", intent ? "true" : "false");
-    tile.setAttribute("data-on", intent ? "1" : "0");
-    tile.appendChild(plusIcon());
-    tile.appendChild(el("span", null, "Attach in chat"));
-    tile.addEventListener("click", function () {
-      if (imageLocked()) { return; }
-      intent = !intent;
-      view.interacted = true;
-      render();
-    });
-    grid.appendChild(tile);
-    box.appendChild(grid);
-    box.appendChild(el("p", "hint", "This chat cannot take an upload from the card. Choose this, send, and then " +
-      "attach the image in the chat."));
-    return box;
-  }
-
-
-  // The preset the user picked: { id, status, path, task }, status as for the picture.
-  var chosenPreset = null;
-  var PRESET_TOOL = "use_reference_preset";
-  // The design's check mark (Figma 3032-360978): a filled 16-unit shape.
-  var CHECK_ICON = "M12.1957 4.53246C12.4561 4.26715 12.8781 4.26712 13.1385 4.53246C13.3987 4.79781 13.3987 5.22797 13.1385 5.4933L7.37399 11.3685C7.00791 11.7416 6.42884 11.7646 6.03607 11.4382L5.95989 11.3685L2.86215 8.21127L2.81658 8.15951C2.60301 7.89262 2.61807 7.49919 2.86215 7.25042C3.10624 7.0017 3.49227 6.98631 3.7541 7.20397L3.80489 7.25042L6.5491 10.0474C6.6142 10.1136 6.71973 10.1137 6.78478 10.0474L12.1957 4.53246Z";
-
-  /** The well-formed presets this image component offers, in the server's order. */
-  function presetsOf(group) {
-    return (group && Array.isArray(group.presets) ? group.presets : []).filter(function (preset) {
-      return preset && typeof preset.id === "string" && typeof preset.thumb_url === "string" &&
-        /^https:[/][/]/.test(preset.thumb_url);
-    });
-  }
-
-  /** The picked preset, if the shown card still offers it. */
-  function presetPick(group) {
-    if (!chosenPreset) { return null; }
-    return presetsOf(group).some(function (preset) { return preset.id === chosenPreset.id; }) ? chosenPreset : null;
-  }
-
-  /** Pick a preset, or put back the one already picked. Picking drops an uploaded picture,
-   *  and a picture still being read, since the two are one choice. */
-  function togglePreset(preset) {
-    if (imageLocked()) { return; }
-    pickSeq++;
-    picking = false;
-    forgetPicture();
-    imageNote = "";
-    chosenPreset = chosenPreset && chosenPreset.id === preset.id
-      ? null
-      : { id: preset.id, status: "ready", path: null, task: null };
-    view.interacted = true;
-    render();
-  }
-
-  /** The saved result, if the tool's text block is one for a preset copy. */
-  function copiedPreset(result) {
-    var saved = toolBody(result).json;
-    return saved && typeof saved.path === "string" && typeof saved.task_id === "string" ? saved : null;
-  }
-
-  /** Copy the picked preset into the project, then send; a refused copy sends nothing. */
-  function withSavedPreset(card, held, proceed) {
-    held.status = "saving";
-    render();
-    var id = rpc("tools/call", { name: PRESET_TOOL, arguments: { project_id: card.project_id, preset_id: held.id } });
-    pending.set(id, function (ok, result, error) {
-      if (chosenPreset !== held) { return; }
-      var saved = ok ? copiedPreset(result) : null;
-      if (!saved) {
-        refusePreset(held, result, error);
-        return;
-      }
-      imageNote = "";
-      held.status = "saved";
-      held.path = saved.path;
-      held.task = saved.task_id;
-      proceed();
-    });
-  }
-
-  /** A refused copy: kept for a retry where the server says one can succeed, else dropped. */
-  function refusePreset(held, result, error) {
-    if (toolMissing(result, error, PRESET_TOOL)) {
-      chosenPreset = null;
-      imageNote = "Example images are unavailable here. Upload your own, or send without one.";
-      render();
-      return;
-    }
-    var refusal = toolBody(result).json;
-    var state = refusal && refusal.next_data && refusal.next_data.state;
-    var reason = (refusal && (REFUSAL_REASONS[refusal.code] || REFUSAL_REASONS[refusal.next_action] ||
-      REFUSAL_REASONS[state])) || "The image was not saved.";
-    if (refusal && typeof refusal.code === "string" && refusal.retryable !== true) {
-      chosenPreset = null;
-      imageNote = reason + " Pick another image, or send without one.";
-    } else {
-      held.status = "failed";
-      imageNote = reason + " It is still picked: send again to retry.";
-    }
-    render();
-  }
-
-  function checkIcon() {
-    var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    svg.setAttribute("viewBox", "0 0 16 16");
-    svg.setAttribute("aria-hidden", "true");
-    svg.setAttribute("class", "check");
-    var path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    path.setAttribute("d", CHECK_ICON);
-    svg.appendChild(path);
-    return svg;
-  }
-
-  /** One tile per preset, after the Upload tile; the picked one is outlined and checked. */
-  function renderPresets(group, grid) {
-    var picked = presetPick(group);
-    presetsOf(group).forEach(function (preset) {
-      var src = mediaSource(preset.thumb_url, false);
-      if (!src) { return; }
-      var on = !!picked && picked.id === preset.id;
-      var tile = el("button", "preset");
-      tile.type = "button";
-      tile.setAttribute("aria-pressed", on ? "true" : "false");
-      tile.setAttribute("aria-label", String(preset.label || preset.id));
-      tile.setAttribute("data-on", on ? "1" : "0");
-      tile.setAttribute("data-preset", preset.id);
-      if (on) { tile.setAttribute("data-status", picked.status); }
-      var thumb = document.createElement("img");
-      thumb.src = src;
-      thumb.alt = "";
-      thumb.decoding = "async";
-      tile.appendChild(thumb);
-      if (on) { tile.appendChild(checkIcon()); }
-      if (on && (picked.status === "saving" || picked.status === "failed")) {
-        tile.appendChild(el("span", "badge", PICTURE_BADGE[picked.status]));
-      }
-      tile.disabled = imageLocked();
-      tile.addEventListener("click", function () { togglePreset(preset); });
-      grid.appendChild(tile);
-    });
-  }
-
-
   /** The revealed fields currently drawn, so a pick flips them without a redraw. */
   var reveals = [];
   /** Every clipped-description opener, with the text it opens, for the measurement below. */
@@ -1211,7 +705,6 @@
 
   /** Whether a conditional field is being asked at all right now. */
   function revealShown(card, group) {
-    if (tabAway(card, group)) { return false; }
     var owner = revealOwner(card, group);
     if (!owner) { return true; }
     return (state[owner.id] || []).indexOf(group.reveal.value) >= 0;
@@ -1236,7 +729,7 @@
 
   /** Whether this component is drawn inside another group rather than at the card's top. */
   function revealedElsewhere(group) {
-    return (isInput(group) && (revealOwner(shown, group) !== null || chippedElsewhere(group))) || tabbedElsewhere(group);
+    return (isInput(group) && (revealOwner(shown, group) !== null || chippedElsewhere(group)));
   }
 
   /** Flip the conditional fields to match the picks now held. The typed words stay in the
@@ -1359,84 +852,6 @@
       // One pixel of slack: a sub-pixel line height rounds the two apart on a tile that fits.
       pair.more.hidden = full <= box + 1;
     });
-  }
-
-
-  /** A field's tab pairing, or null when the card does not carry the component it names. */
-  function tabsOf(card, group) {
-    var tabs = group && isInput(group) ? group.tabs : null;
-    if (!tabs || typeof tabs.component !== "string") { return null; }
-    var other = pairedWith(card, tabs);
-    return other ? tabs : null;
-  }
-
-  /** The component a pairing's first tab draws. */
-  function pairedWith(card, tabs) {
-    return ((card && card.components) || []).find(function (other) {
-      return other && other.id === tabs.component && !isInput(other);
-    }) || null;
-  }
-
-  /** The tabbed field that holds this component as its other tab, or null. */
-  function tabOwner(card, group) {
-    if (!group || isInput(group)) { return null; }
-    return ((card && card.components) || []).find(function (other) {
-      var tabs = tabsOf(card, other);
-      return !!tabs && tabs.component === group.id;
-    }) || null;
-  }
-
-  /** Which tab of this field is open: "component" (the first) unless the user opened its own. */
-  function openTab(field) {
-    return view && view.tabs && view.tabs[field.id] === "self" ? "self" : "component";
-  }
-
-  /** Whether a closed tab hides this component, so it is not asked and answers nothing. */
-  function tabAway(card, group) {
-    if (!group) { return false; }
-    if (tabsOf(card, group)) { return openTab(group) !== "self"; }
-    var owner = tabOwner(card, group);
-    return !!owner && openTab(owner) === "self";
-  }
-
-  /** Whether this component is drawn inside a tabbed field's section rather than on its own. */
-  function tabbedElsewhere(group) {
-    return tabOwner(shown, group) !== null;
-  }
-
-  /** The section: the field's label, the two tabs, and whichever half is open. */
-  function renderTabsGroup(field) {
-    var tabs = tabsOf(shown, field);
-    var box = el("div", "group tabsgroup");
-    box.appendChild(el("h2", null, field.label || field.id));
-    var bar = el("div", "segments");
-    bar.setAttribute("role", "tablist");
-    bar.setAttribute("aria-label", String(field.label || field.id));
-    [["component", tabs.component_label], ["self", tabs.label]].forEach(function (spec) {
-      var on = openTab(field) === spec[0];
-      var tab = el("button", "seg", String(spec[1] || ""));
-      tab.type = "button";
-      tab.setAttribute("role", "tab");
-      tab.setAttribute("data-on", on ? "1" : "0");
-      tab.setAttribute("aria-selected", on ? "true" : "false");
-      tab.addEventListener("click", function () {
-        if (tab.disabled || on || (view.submission && view.submission.status !== "failed")) { return; }
-        var next = Object.assign({}, view.tabs);
-        next[field.id] = spec[0];
-        view.tabs = next;
-        render();
-      });
-      bar.appendChild(tab);
-    });
-    box.appendChild(bar);
-    if (openTab(field) === "self") {
-      box.appendChild(renderInput(field, true));
-      box.appendChild(el("p", "hint", typedHint(field.multiline === true)));
-      return box;
-    }
-    var other = pairedWith(shown, tabs);
-    box.appendChild(isImage(other) ? renderImage(other, true) : renderGroup(other));
-    return box;
   }
 
 
@@ -1658,11 +1073,11 @@
   function held(group) { return (state[group.id] || [])[0]; }
 
   /** A toggle over the options. Off submits the one token; on shows the options, drawn as
-   *  preview tiles or as a list (see decision-card-pick-script.ts). Without an initial, on
-   *  with nothing picked is Auto - an answer the component names in words, not a missing
-   *  one. Switching off remembers the pick and switching back on returns it, so a user who
-   *  looks at the off position does not lose what they chose; the memory belongs to this
-   *  card's view and is forgotten with it. */
+   *  preview tiles or as a list. Without an initial, on with nothing picked is Auto - an
+   *  answer the component names in words, not a missing one. Switching off remembers the
+   *  pick and switching back on returns it, so a user who looks at the off position does
+   *  not lose what they chose; the memory belongs to this card's view and is forgotten
+   *  with it. */
   function renderGateGroup(group, display) {
     var box = el("div", "group rowgroup gategroup");
     var label = typeof display.label === "string" ? display.label : group.label || group.id;
@@ -1938,6 +1353,20 @@
     return box;
   }
 
+
+  // The design's check mark (Figma 3032-360978): a filled 16-unit shape.
+  var CHECK_ICON = "M12.1957 4.53246C12.4561 4.26715 12.8781 4.26712 13.1385 4.53246C13.3987 4.79781 13.3987 5.22797 13.1385 5.4933L7.37399 11.3685C7.00791 11.7416 6.42884 11.7646 6.03607 11.4382L5.95989 11.3685L2.86215 8.21127L2.81658 8.15951C2.60301 7.89262 2.61807 7.49919 2.86215 7.25042C3.10624 7.0017 3.49227 6.98631 3.7541 7.20397L3.80489 7.25042L6.5491 10.0474C6.6142 10.1136 6.71973 10.1137 6.78478 10.0474L12.1957 4.53246Z";
+
+  function checkIcon() {
+    var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("class", "check");
+    var path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", CHECK_ICON);
+    svg.appendChild(path);
+    return svg;
+  }
 
   /** What the gate held before it was switched off, by component id, so switching it back on
    *  returns the user's last pick instead of the gate's default. Kept on the view, so it is
@@ -2365,11 +1794,6 @@
     initialized = ok;
     var caps = (ok && result && result.hostCapabilities) || {};
     canMessage = !!caps.message;
-    // The picker needs a host that relays a card's tools/call; the image block needs one
-    // that says its messages carry images. Anything less falls back to the intent tile.
-    canCallTools = !!caps.serverTools;
-    canSendImage = !!(caps.message && caps.message.image);
-    if (canCallTools && imageGroupOf(shown)) { render(); }
     // The ceiling the host will crop this frame at. Recorded, not yet acted on: a card
     // taller than it scrolls inside the frame, and nothing here can raise it.
     var box = result && result.hostContext && result.hostContext.containerDimensions;

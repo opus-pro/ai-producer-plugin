@@ -59,14 +59,14 @@ Why: attention drains second by second, and steady visual change is what holds i
 ### 2.1 Opening and ending
 
 - The first frame is the cover: feeds and some platforms show it as the thumbnail. It shows the speaker or real content, never a blank or single-color plate, and the first beat lands within the first sentence.
-- The edit ends within 0.5 s of the last word, unless the user supplies a closing video (a logo, an end card, an outro): that plays whole after the last word, as the composition skill places it. Its last frame is a settled picture, never an element halfway through its entrance and never an empty plate.
+- The edit ends within 0.5 s of the last word, unless the user supplies or asks for a closing picture (a logo, an end card, an outro, as a video, an image or a card): that plays whole after the last word, as the composition skill places it. Its last frame is a settled picture, never an element halfway through its entrance and never an empty plate.
 
-Why: a blank first frame is a blank cover, and a tail after the last word is dead air the viewer scrolls past.
+Why: a blank first frame is a blank cover, and a tail after the last word is dead air the viewer scrolls past, unless it shows the closing picture the user asked for.
 
 ### 2.2 Picture follows speech
 
 - An element arrives with the word that names it: at most 0.3 s before that word starts, never after it. A list fills item by item as the speaker names each one.
-- Inside a showcase shot, nothing shows before the speaker reaches it: a keyword stays hidden until its turn.
+- Keep each new element hidden until its word. At both ends of a full-screen graphic, keep the speaker or outgoing picture visible until the next picture is readable.
 - A beat boundary falls between words, at a phrase or sentence boundary where there is one, never inside a word.
 - When the speaker moves on to the next topic, the previous topic's picture leaves at that sentence boundary.
 

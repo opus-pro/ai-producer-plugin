@@ -9,7 +9,11 @@ import math
 from pathlib import Path
 import re
 from urllib.parse import unquote, urlsplit
-from editing_script_sync import EDITING_SCRIPT, sync_workspace, validate_workspace
+from caption_carry import caption_refusal_fields
+from caption_word_ids import refusal_fields
+from editing_script_sync import EDITING_SCRIPT, RAW_AUDIO, _source_path, sync_workspace, validate_workspace
+import plan_check
+import root_boxes
 import source_files
 import speaker_effects
 
@@ -20,7 +24,7 @@ CSS_URL = re.compile(r"url\(\s*(['\"]?)(.*?)\1\s*\)", re.I)
 # in the HTML, and scripts are the ones the project already carries.
 PROMOTABLE_SUFFIXES = {
     ".html", ".htm", ".css", ".json",
-    ".png", ".jpg", ".jpeg", ".webp", ".gif",
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif",
     ".woff", ".woff2", ".ttf", ".otf",
     ".mp4", ".mov", ".webm",
     ".mp3", ".wav", ".m4a", ".ogg",
@@ -67,6 +71,39 @@ EXECUTABLE_SCRIPT_TYPES = {
     "text/javascript1.1", "text/javascript1.2", "text/javascript1.3", "text/javascript1.4",
     "text/javascript1.5", "text/jscript", "text/livescript", "text/x-ecmascript", "text/x-javascript",
 }
+
+
+# The files a root speaker `<audio src>` may play: a video's recorded voice or its Enhance voice copy, and
+# the addresses the delivery mix writes and repoints it at. Finishing repoints it at the mix of the
+# recorded voice, so any other file there is replaced unheard.
+MIX_AUDIO = re.compile(r"out/audio/(?:voice-)?[0-9a-f]+\.m4a|out/final_audio\.m4a")
+UNMANAGED_SPEAKER_AUDIO = (
+    "The speaker <audio src> plays {!r}, a file the delivery mix does not own. The speaker's sound is the "
+    "delivery mix: finishing points this src at a mix of the project's recorded voice, so a custom audio "
+    "file here is replaced without notice and never heard in the export. Keep it on the recorded voice "
+    "(public/source.mp3, public/source.enhanced.mp3, or public/sources/<id>.mp3 for a later video).")
+
+
+def unmanaged_speaker_audio(elements):
+    """One error per local file a root speaker `<audio>` plays that the delivery mix would replace.
+    The timeline's own audio tracks (`track-audio`) and other audio elements are not the speaker's."""
+    errors = []
+    for tag, attrs, depth in elements:
+        classes = (attrs.get("class") or "").split()
+        if (tag != "audio" or depth or "track-audio" in classes
+                or not (attrs.get("id") == "speaker-audio" or source_files.SPEAKER_CLIP in classes)):
+            continue
+        src = attrs.get("src") or ""
+        parts = urlsplit(src)
+        path = _source_path(src)
+        if (not path or src.startswith(("#", "data:")) or parts.scheme or parts.netloc or path in RAW_AUDIO
+                or source_files.LATER_VOICE.match(path) or MIX_AUDIO.fullmatch(path)):
+            continue
+        item = {"code": "unmanaged_speaker_audio_src", "file": "index.html", "attribute": "src", "actual": src,
+                "message": UNMANAGED_SPEAKER_AUDIO.format(src)}
+        if item not in errors:
+            errors.append(item)
+    return errors
 
 
 class Document(HTMLParser):
@@ -249,6 +286,15 @@ def check(root, remote_files=()):
                     and "speaker-clip" in (attrs.get("class") or "").split()
                     and attrs.get("preload") != "none"):
                 issue(warnings, "speaker_clip_eager_preload", root / "index.html")
+        # Root videos a grid or split stacks in one box: the commit's root_clips_share_box warning.
+        # Advice, never a reason the rest of preflight cannot answer: a tree it cannot judge says so.
+        try:
+            groups = root_boxes.shared_boxes(root, (root / "index.html").read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, ValueError, RecursionError):
+            issue(warnings, "root_clips_share_box_unchecked", root / "index.html")
+            groups = []
+        for group in groups:
+            issue(warnings, root_boxes.RULE, root / "index.html", clips=group)
         effect_codes = speaker_effects.check(index.elements, index.motion_scripts)
         for code in effect_codes or speaker_effects.sample(index.elements, index.motion_scripts):
             if code == "speaker_effect_anchor_mismatch":
@@ -257,7 +303,8 @@ def check(root, remote_files=()):
             else:
                 issue(errors, code, root / "index.html")
         # A project cut from several videos: the commit's own refusals, element by element.
-        for item in source_files.issues(index.elements, source_files.read_script(root)):
+        for item in (unmanaged_speaker_audio(index.elements)
+                     + source_files.issues(index.elements, source_files.read_script(root))):
             if item not in errors:
                 errors.append(item)
     for path, doc in documents.items():
@@ -286,9 +333,19 @@ def check(root, remote_files=()):
             validate_workspace(root)
         except (ValueError, OSError, UnicodeError) as error:
             code = str(error) if isinstance(error, ValueError) else "editing_script_unreadable"
-            issue(errors, code, script)
-    return {"ok": not errors, "html_files": len(documents), "errors": errors, "warnings": warnings,
-            "scope": "Static checks only; no playback, editability, or export validation."}
+            issue(errors, code, script, **refusal_fields(error), **caption_refusal_fields(error))
+    result = {"ok": not errors, "html_files": len(documents), "errors": errors, "warnings": warnings,
+              "scope": "Static checks only; no playback, editability, or export validation."}
+    # A new project's plan sits beside the workspace; holding the edit to it never blocks the
+    # publication, because the plan's own rules decide which choice gives way in a conflict.
+    plan = plan_check.plan_path(root)
+    if index is not None and plan.is_file():
+        try:
+            result["plan"] = plan_check.check(plan, index.elements)
+        except Exception as error:  # a malformed brief must never cost the workspace its own checks
+            result["plan"] = [{"check": "brief", "ok": False,
+                               "detail": f"{plan_check.PLAN_FILE} could not be checked ({type(error).__name__})"}]
+    return result
 
 
 def main():
@@ -297,7 +354,8 @@ def main():
     parser.add_argument("--remote-file", action="append", default=[],
                         help="Workspace-relative file confirmed staged by the service; repeat per file")
     parser.add_argument("--sync-editing-script", action="store_true",
-                        help="Synchronize the fetched editing document before checking; upload it with index.html")
+                        help="Name the speaker clips in index.html and synchronize the fetched editing document "
+                             "before checking; upload each file synchronized_files lists with index.html")
     args = parser.parse_args()
     synchronized_files = None
     if args.sync_editing_script:
@@ -305,7 +363,15 @@ def main():
             synchronized_files = sync_workspace(args.workspace)["files"]
         except (ValueError, OSError, UnicodeError) as error:
             code = str(error) if isinstance(error, ValueError) else "editing_script_unreadable"
-            print(json.dumps({"ok": False, "errors": [{"code": code}], "warnings": []}))
+            errors = [{"code": code, **refusal_fields(error), **caption_refusal_fields(error)}]
+            # The sync refuses a hand-made speaker audio file under its own code; say why it is refused.
+            try:
+                doc = Document()
+                doc.feed((args.workspace / "index.html").read_text(encoding="utf-8"))
+                errors += unmanaged_speaker_audio(doc.elements)
+            except (OSError, UnicodeError):
+                pass
+            print(json.dumps({"ok": False, "errors": errors, "warnings": []}))
             return 1
     result = check(args.workspace, args.remote_file)
     if synchronized_files is not None:

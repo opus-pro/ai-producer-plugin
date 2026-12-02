@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Print the caption moments of the current cut, timed from the EditingScript.
 
-Run on the render-engine workspace once the speaker cut is final and before any
-caption moment is mounted. It first synchronizes compositions/editing-script.json
-with index.html exactly as preflight --sync-editing-script does, then groups the
-words the cut keeps into moments and cues:
+Run on the render-engine workspace once the speaker cut is final. It first
+synchronizes compositions/editing-script.json with index.html exactly as preflight
+--sync-editing-script does, on a project cut from several videos carrying each mounted
+caption moment the cut does not land inside (caption_carry.py), then groups the words the cut keeps into moments and cues:
 
 - A moment never spans a speaker cut, a sentence end, a long pause or
   MAX_MOMENT_SECONDS, so a later cut between moments moves each one whole with
@@ -22,12 +22,16 @@ import json
 from pathlib import Path
 import sys
 
-from editing_script_sync import EDITING_SCRIPT, _sources, sync_workspace
+from caption_carry import caption_refusal_fields, mounted_windows
+from editing_script_sync import EDITING_SCRIPT, _sources, refusal_fields, sync_workspace
 
 
 DEFAULT_MAX_WORDS = 4
 MAX_WORDS_LIMIT = 16
 MAX_MOMENT_SECONDS = 8
+# The caption timing rules version this script implements. Pinned snapshots may select an earlier version;
+# the plugin always times by the newest.
+CUT_RULES_VERSION = 2
 # A pause longer than this ends the moment, so the caption is off while nobody speaks.
 MOMENT_PAUSE_MS = 1000
 # A cue stays up until the next one across a pause shorter than this, so the
@@ -59,13 +63,18 @@ def _spans(document):
     return spans
 
 
-def _words(document, spans):
+def _words(document, spans, cut_rules_version):
     captions = next(track for track in document["tracks"] if track["type"] == "captions")
+    # On several videos the fold writes an empty, source-anchored fill where a clip has no transcribed word. It is no
+    # caption; an authored blank (no source anchor) or an emptied spoken word (text override, source unit) still is.
+    # Cut rules 1 timed fills as moments, and a snapshot bound to them keeps that.
+    skip_fills = cut_rules_version >= 2 and _sources(document) is not None
     kept = []
     for number, section in enumerate(captions["items"]):
         for segment in section["segments"]:
             for word in segment["words"]:
-                if word.get("state") is not None or word["timelineOut"] <= word["timelineIn"]:
+                if (word.get("state") is not None or word["timelineOut"] <= word["timelineIn"]
+                        or (skip_fills and _is_fill(word))):
                     continue
                 span = next((index for index, item in enumerate(spans)
                              if item["timelineIn"] <= word["timelineIn"] < item["timelineOut"]), None)
@@ -74,6 +83,11 @@ def _words(document, spans):
                 kept.append({"text": word["text"], "in": word["timelineIn"], "out": word["timelineOut"],
                              "src": word["srcStart"], "span": span, "section": number})
     return sorted(kept, key=lambda word: word["in"])
+
+
+def _is_fill(word):
+    return (word["text"] == "" and word.get("sourceId") is not None and word.get("srcStart") is not None
+            and "textOverride" not in word and "sourceUnitId" not in word)
 
 
 def _ends(text, marks):
@@ -101,17 +115,27 @@ def _seconds(milliseconds):
     return round(milliseconds / 1000, 3)
 
 
-def cue_moments(document, max_words=DEFAULT_MAX_WORDS):
-    """Return the caption moments of a synchronized EditingScript."""
+def cue_moments(document, max_words=DEFAULT_MAX_WORDS, cut_rules_version=CUT_RULES_VERSION, *, kept=()):
+    """Return the caption moments of a synchronized EditingScript, timed by the given cut rules.
+
+    `kept` are mounted caption moments as (id, start, end) in milliseconds: the words they
+    cover get no row, a row never spans one, and its last cue holds only up to the next."""
     spans = _spans(document)
-    groups = _group(_words(document, spans), max_words)
+    kept = [(identifier, float(start), float(end)) for identifier, start, end in kept]
+    groups, run = [], []
+    for word in _words(document, spans, cut_rules_version) + [None]:
+        if word is None or any(start < word["out"] and word["in"] < end for _, start, end in kept):
+            groups += _group(run, max_words)
+            run = []
+        else:
+            run.append(word)
     width = max(2, len(str(len(groups))))
     moments = []
     for number, cues in enumerate(groups):
         first = cues[0][0]
         span = spans[first["span"]]
         following = groups[number + 1][0][0]["in"] if number + 1 < len(groups) else span["timelineOut"]
-        ceiling = min(following, span["timelineOut"])
+        ceiling = min([following, span["timelineOut"]] + [start for _, start, _ in kept if start > first["in"]])
         source = first["src"] if first["src"] is not None else span["srcStart"] + first["in"] - span["timelineIn"]
         timed = []
         for index, cue in enumerate(cues):
@@ -135,9 +159,26 @@ def cue_moments(document, max_words=DEFAULT_MAX_WORDS):
         moments.append(moment)
     return moments
 
+def missing_moments(rows, mounted):
+    """The rows timed around the mounted caption moments, renamed in order to the `captions-<n>`
+    ids no mounted moment uses, so writing them never replaces a kept one."""
+    taken = {identifier for identifier, _, _ in mounted}
+    width = max(2, len(str(len(rows) + len(taken))))
+    number, renamed = 0, []
+    for moment in rows:
+        number += 1
+        while "captions-{:0{}d}".format(number, width) in taken:
+            number += 1
+        identifier = "captions-{:0{}d}".format(number, width)
+        renamed.append(dict(moment, id=identifier, src="compositions/{}.html".format(identifier)))
+    return renamed
+
+
 OUTPUT_SHAPE = (
     "Output: one JSON object, {\"ok\": true, \"synced\": <bool>, \"moments\": [row, ...]}, or "
-    "{\"ok\": false, \"code\": <string>} with exit 1. Each row is {\"id\", \"src\" (the composition file), "
+    "{\"ok\": false, \"code\": <string>} with exit 1, plus \"captions\" (the moments a cut lands inside, "
+    "to write again) when it names them. With --missing, \"moments\" holds only the rows for speech no mounted "
+    "caption moment covers, under ids no mounted moment uses, and \"kept\" the mounted ids. Each row is {\"id\", \"src\" (the composition file), "
     "\"start\" (on the cut), \"duration\", \"src_anchor\" (the source second at start), \"source_id\" "
     "(on a project cut from several videos, the video that second is in), \"cues\": "
     "[{\"in\", \"out\", \"words\": [[text, in, out], ...]}, ...]}, in seconds, cue and word times "
@@ -151,6 +192,9 @@ def main():
     parser.add_argument("workspace", type=Path, help="the render-engine directory")
     parser.add_argument("--max-words", type=int, default=DEFAULT_MAX_WORDS,
                         help="most words a cue shows at once (default %(default)s)")
+    parser.add_argument("--missing", action="store_true",
+                        help="print only the moments for speech no mounted caption moment covers, each under an "
+                             "id no mounted moment uses, and the mounted ones as kept")
     args = parser.parse_args()
     if not 1 <= args.max_words <= MAX_WORDS_LIMIT:
         print(json.dumps({"ok": False, "code": "caption_cues_invalid_max_words"}))
@@ -160,11 +204,14 @@ def main():
         document = json.loads((args.workspace / EDITING_SCRIPT).read_text(encoding="utf-8"))
     except (ValueError, OSError) as exc:
         code = str(exc) if isinstance(exc, ValueError) and str(exc).startswith("editing_script_") else "editing_script_unreadable_workspace"
-        print(json.dumps({"ok": False, "code": code}))
+        print(json.dumps({"ok": False, "code": code, **refusal_fields(exc), **caption_refusal_fields(exc)}))
         return 1
-    moments = cue_moments(document, args.max_words)
-    print(json.dumps({"ok": True, "synced": report["changed"], "moments": moments},
-                     ensure_ascii=False, separators=(",", ":")))
+    answer = {"ok": True, "synced": report["changed"], "moments": cue_moments(document, args.max_words)}
+    if args.missing:
+        mounted = mounted_windows((args.workspace / "index.html").read_text(encoding="utf-8"))
+        answer["moments"] = missing_moments(cue_moments(document, args.max_words, kept=mounted), mounted)
+        answer["kept"] = [identifier for identifier, _, _ in mounted]
+    print(json.dumps(answer, ensure_ascii=False, separators=(",", ":")))
     return 0
 
 
