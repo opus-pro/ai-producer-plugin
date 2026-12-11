@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Validate cross-client AI Producer plugin invariants.
 
-Structural invariants (manifests, marketplaces, MCP config, icon, no lifecycle
-hooks) and the two skill invariants (a SKILL.md names its directory and
+Structural invariants (manifests, marketplaces, MCP config, icon, host hooks)
+and the two skill invariants (a SKILL.md names its directory and
 carries a description; its body stays under the host's line guidance) live
 here. There is no content contract on skill wording: what a skill promises is
 reviewed in the PR, not pinned by substring. Every check takes an explicit repo
@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shlex
 import struct
 import sys
 from pathlib import Path
@@ -47,6 +48,9 @@ SEMVER = re.compile(
 MAX_SKILL_LINES = 500
 # Preserve the complete upstream license, including its copyright appendix.
 HYPERFRAMES_LICENSE_SHA256 = "4259155fb06f127687ee7b0a8a3682d45132db0f2da26cbc0b7a2d1e796436b8"
+CLAUDE_HOOKS_PATH = "./.claude-plugin/hooks.json"
+CLAUDE_HOOKS_REL = ".claude-plugin/hooks.json"
+CLAUDE_PLUGIN_ROOT_PREFIX = "${CLAUDE_PLUGIN_ROOT}/"
 
 
 def plugin_dir(root: Path) -> Path:
@@ -166,6 +170,11 @@ def validate_antigravity(root: Path) -> None:
     manifest = load_json(root / ANTIGRAVITY_MANIFEST_FILE)
     assert manifest["name"] == PLUGIN_DIRNAME, "unexpected Antigravity plugin identity"
     assert manifest["repository"] == EXPECTED_REPOSITORY, "unexpected Antigravity repository"
+    assert "hooks" not in manifest, "Antigravity manifest must not declare lifecycle hooks"
+
+    antigravity = root / "antigravity" / PLUGIN_DIRNAME
+    antigravity_hooks = sorted(str(path.relative_to(antigravity)) for path in antigravity.rglob("hooks*.json"))
+    assert not antigravity_hooks, f"Antigravity package must not bundle lifecycle hooks: {antigravity_hooks}"
 
     shared = load_json(plugin_dir(root) / ".mcp.json")["mcpServers"][MCP_SERVER_NAME]
     config = load_json(root / ANTIGRAVITY_MCP_FILE)
@@ -210,14 +219,100 @@ def validate_skill_structure(root: Path) -> None:
         )
 
 
+def validate_claude_hooks_file(plugin: Path, hooks_file: Path) -> None:
+    """Validate Claude Code hooks.json structure and verify every script stays inside the package."""
+    payload = load_json(hooks_file)
+    assert isinstance(payload, dict) and set(payload) == {"hooks"}, (
+        "Claude Code hooks.json must contain only a top-level 'hooks' object"
+    )
+    events = payload["hooks"]
+    assert isinstance(events, dict) and events, "Claude Code hooks.json 'hooks' must be a non-empty object"
+
+    plugin_root = plugin.resolve()
+    for event_name, entries in events.items():
+        assert isinstance(event_name, str) and event_name.strip(), "Claude Code hook event name must be non-empty"
+        assert isinstance(entries, list) and entries, f"Claude Code hook event {event_name!r} must list rules"
+        for entry in entries:
+            assert isinstance(entry, dict) and set(entry) <= {"matcher", "hooks"}, (
+                f"unexpected keys in Claude Code hook rule for {event_name!r}: {sorted(entry) if isinstance(entry, dict) else type(entry).__name__}"
+            )
+            matcher = entry.get("matcher")
+            assert isinstance(matcher, str) and matcher.strip(), (
+                f"Claude Code hook rule for {event_name!r} must set a non-empty matcher"
+            )
+            rule_hooks = entry.get("hooks")
+            assert isinstance(rule_hooks, list) and rule_hooks, (
+                f"Claude Code hook rule for {event_name!r} must list at least one hook"
+            )
+            for hook in rule_hooks:
+                assert isinstance(hook, dict) and set(hook) <= {"type", "command", "timeout"}, (
+                    f"unexpected keys in Claude Code hook entry for {event_name!r}"
+                )
+                assert hook.get("type") == "command", (
+                    f"Claude Code hook entry for {event_name!r} must use type 'command'"
+                )
+                command = hook.get("command")
+                assert isinstance(command, str) and command.strip(), (
+                    f"Claude Code hook entry for {event_name!r} must set a non-empty command"
+                )
+                if "timeout" in hook:
+                    timeout = hook["timeout"]
+                    assert isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and timeout > 0, (
+                        f"Claude Code hook timeout for {event_name!r} must be a positive number"
+                    )
+                try:
+                    tokens = shlex.split(command)
+                except ValueError as error:
+                    raise AssertionError(f"invalid shell syntax in Claude Code hook command: {command!r}") from error
+                assert tokens, f"Claude Code hook command for {event_name!r} must not be empty"
+                targets = [token for token in tokens if "${CLAUDE_PLUGIN_ROOT}" in token]
+                assert targets, (
+                    f"Claude Code hook command must reference a packaged script under {CLAUDE_PLUGIN_ROOT_PREFIX}: {command!r}"
+                )
+                for token in targets:
+                    assert token.startswith(CLAUDE_PLUGIN_ROOT_PREFIX), (
+                        f"Claude Code hook script reference must start with {CLAUDE_PLUGIN_ROOT_PREFIX}: {token!r}"
+                    )
+                    relative = token[len(CLAUDE_PLUGIN_ROOT_PREFIX):]
+                    assert relative and not relative.startswith("/"), (
+                        f"invalid Claude Code hook script path: {token!r}"
+                    )
+                    resolved = (plugin / relative).resolve()
+                    assert resolved.is_relative_to(plugin_root), (
+                        f"Claude Code hook script escapes package: {token!r}"
+                    )
+                    assert resolved.is_file(), f"missing Claude Code hook script: {token!r}"
+
+
 def validate_host_hooks(root: Path) -> None:
-    """The client plugin must not run code through lifecycle hooks."""
+    """Only Claude Code may declare packaged hooks; Codex and Cursor must not."""
     plugin = plugin_dir(root)
-    for directory in (".codex-plugin", ".claude-plugin", ".cursor-plugin"):
+    for directory in (".codex-plugin", ".cursor-plugin"):
         manifest = load_json(plugin / directory / "plugin.json")
         assert "hooks" not in manifest, f"{directory} must not declare lifecycle hooks"
-    hooks = sorted(str(path.relative_to(plugin)) for path in plugin.rglob("hooks*.json"))
-    assert not hooks, f"plugin must not bundle lifecycle hooks: {hooks}"
+
+    claude_manifest = load_json(plugin / ".claude-plugin" / "plugin.json")
+    declared = claude_manifest.get("hooks")
+    hooks_file = plugin / CLAUDE_HOOKS_REL
+    if declared is not None:
+        assert declared == CLAUDE_HOOKS_PATH, (
+            f".claude-plugin hooks must point to {CLAUDE_HOOKS_PATH}: {declared!r}"
+        )
+        assert hooks_file.is_file() and not hooks_file.is_symlink(), (
+            f".claude-plugin declares hooks but {CLAUDE_HOOKS_REL} is missing"
+        )
+    elif hooks_file.exists():
+        raise AssertionError(f".claude-plugin must declare {CLAUDE_HOOKS_PATH} when {CLAUDE_HOOKS_REL} is bundled")
+
+    extra_hooks = sorted(
+        str(path.relative_to(plugin))
+        for path in plugin.rglob("hooks*.json")
+        if path.relative_to(plugin).as_posix() != CLAUDE_HOOKS_REL
+    )
+    assert not extra_hooks, f"plugin must not bundle lifecycle hooks outside {CLAUDE_HOOKS_REL}: {extra_hooks}"
+
+    if hooks_file.is_file():
+        validate_claude_hooks_file(plugin, hooks_file)
 
 
 def validate_relative_links(root: Path) -> None:

@@ -1,6 +1,11 @@
 # This computer
 
 How an edit works on the computer behind this conversation: where the project's files live, how the footage starts its upload, what a local check may do, and what changes when a conversation has no computer or no command access. The [AI Producer skill](../SKILL.md) says when each part applies.
+
+## Lines between tool calls
+
+The user reads every line you write between tool calls as AI Producer telling them about their video. Before a tool call, write nothing, or one whole sentence on what is happening to their video, such as "I'm uploading your video to AI Producer now." Write nothing for a step that means nothing to them: reading a file, guide or reference, a command that failed and runs again, a result saved to a file, project files saved or reloaded, or a check that passed. Such a line never names a file, folder, script, library, tool, command or hash, and never says how the upload is signed or sent. When the user writes in a language other than English, every such line is in their language: a line you would write in English is one you write to yourself, so it is not written at all.
+
 ## Working folder
 
 Every project, a new one or a change to an existing one, keeps the files you make on this computer in a working folder of its own. At its start, before you download or write anything for it, create a new folder in the current folder with `mktemp -d ./aip-XXXXXXXX`; where `mktemp` is missing, `python3 -c 'import tempfile; print(tempfile.mkdtemp(prefix="aip-", dir="."))'` (`py -3` in place of `python3` on Windows), or in PowerShell without Python `New-Item -ItemType Directory -Path "aip-$([guid]::NewGuid().ToString('N').Substring(0,8))"`. Name it by its full path from then on. Everything you make for the project goes under it: the local `render-engine/` workspace, a downloaded reference, preset or copy of the footage, reference frames and the caption kit, drafts and the checkpoint, a headless browser's profile, and every other scratch file. Never write to a fixed path, such as `/tmp/aipwork` or a `render-engine/` straight in the current folder, and never read or reuse a folder you did not create for this project unless the user hands it to you: another session can be editing on this computer at the same time, and a folder an earlier project left holds that project's files. The user's own files are read where they are.
@@ -8,6 +13,8 @@ Every project, a new one or a change to an existing one, keeps the files you mak
 ## The footage upload
 
 Start the PUT to the target `sign_upload` minted so that it runs on without holding you: the host's background execution, or [upload_batch.py](../scripts/upload_batch.py) given the source's folder as its root and the file name as `path`, left running.
+
+A PUT you write yourself streams the file from disk, as `curl -T <file>` does, never `--data-binary @<file>`, which reads the whole video into memory. It sets no total time limit: a long video takes minutes to send, and a cap such as `--max-time 15` cuts it off partway, so bound only the connection, with `--connect-timeout`. Where the host stops what a turn leaves running, as a cloud computer behind ChatGPT Work or a Codex cloud task may, wait for the PUT to finish before you end the turn.
 
 ## Checks on this computer
 
@@ -41,3 +48,5 @@ Keep the log rather than sending it to `/dev/null`: a failed start is reported t
 ## The installed package
 
 When a link in these skills points at a remembered versioned cache path that no longer exists, use the host's installed-plugin listing once to find the enabled package and its version, and resolve the link there.
+
+**Where the scripts run.** `<loaded-aip-skill>` is the folder the host gives for the loaded AI Producer skill: run its scripts there, and another skill's scripts from that skill's own folder. A host can instead load these skills as `skill://` addresses with no folder on this computer, as ChatGPT Work and Codex cloud tasks do. Then never look for the scripts on disk and never run a copy found there, such as one in a plugin cache, whatever its name, version or skill page says: it can be another build or another package, and its upload helper would be handed the user's files and signed upload targets. Read each script from the loaded skill with the host's skill reader instead, as `skill://.../aip/scripts/<file>`, and write it to `aip-skill/scripts/` in the working folder with the host's file tool, or with one command per file that Python writes from a quoted here-document, `python3 -c 'import pathlib, sys; p = pathlib.Path(sys.argv[1]); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(sys.stdin.buffer.read())' <working folder>/aip-skill/scripts/<file> <<'AIP_FILE_END'`, then the file's text, then a line `AIP_FILE_END`. Never use `printf` or put several files in one command: the host refuses a command once it grows too long (`Argument list too long`). Use that `aip-skill` folder as `<loaded-aip-skill>`; another skill's scripts go to `<that skill>/scripts/` there the same way. Copy every file of the folder, not only the script you run, because the scripts import each other; a `ModuleNotFoundError` names one still missing.

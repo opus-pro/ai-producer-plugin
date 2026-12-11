@@ -178,6 +178,7 @@ Settle the band first, then compose the payload in the space it leaves: the anim
 ### How a full cover is built
 
 - A full cover is an ordinary visual moment whose composition root paints the opaque ground (`position: absolute; inset: 0` with a solid `background`), with the payload's entrance and exit on the moment's own paused child timeline. The composition contract's [editable speaker PIP](../aip-composition/references/pip-transition.md) example minus its speaker view is a full cover.
+- The opaque ground (the composition root or its full-bleed backdrop) stays at `opacity: 1` from frame 0; only the payload enters. Never fade the ground in from `opacity: 0` at `t = 0`: while it is translucent the speaker underneath shows through. Preflight refuses it as `full_cover_ground_fade_in`. The ground may fade on exit.
 - Reference every image through `src` so the hand-back check sees it.
 
 ## The speaker beat

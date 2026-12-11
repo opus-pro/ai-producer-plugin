@@ -2,44 +2,63 @@
 """Check a local AI Producer workspace without network, media decoding, or rendering."""
 
 import argparse
-from fnmatch import fnmatchcase
-from html.parser import HTMLParser
 import json
 import math
-from pathlib import Path
 import re
+from fnmatch import fnmatchcase
+from html.parser import HTMLParser
+from pathlib import Path
 from urllib.parse import unquote, urlsplit
-from caption_carry import caption_refusal_fields
-from caption_word_ids import refusal_fields
-from editing_script_sync import EDITING_SCRIPT, RAW_AUDIO, _source_path, sync_workspace, validate_workspace
+
+import full_cover_ground
 import plan_check
+import plan_receipt
 import root_boxes
 import source_files
+import speaker_clip_styles
 import speaker_effects
+import stroke_visibility
+from caption_carry import caption_refusal_fields
+from caption_word_ids import refusal_fields
+from editing_script_sync import (
+    EDITING_SCRIPT,
+    RAW_AUDIO,
+    sync_workspace,
+    validate_workspace,
+)
+from sync_sources import _source_path
 
-CSS_URL = re.compile(r"url\(\s*(['\"]?)(.*?)\1\s*\)", re.I)
+CSS_URL = re.compile(r"url\(\s*(['\"]?)(.*?)\1\s*\)", re.IGNORECASE)
 
-# What the service accepts, by extension. Any other type, a script or an .svg included, is
-# rejected at signing and refused at commit as unpromotable_type; vector graphics go inline
-# in the HTML, and scripts are the ones the project already carries.
 PROMOTABLE_SUFFIXES = {
-    ".html", ".htm", ".css", ".json",
-    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif",
-    ".woff", ".woff2", ".ttf", ".otf",
-    ".mp4", ".mov", ".webm",
-    ".mp3", ".wav", ".m4a", ".ogg",
+    ".html",
+    ".htm",
+    ".css",
+    ".json",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".gif",
+    ".avif",
+    ".woff",
+    ".woff2",
+    ".ttf",
+    ".otf",
+    ".mp4",
+    ".mov",
+    ".webm",
+    ".mp3",
+    ".wav",
+    ".m4a",
+    ".ogg",
 }
 
-# Files the service writes in the same commit that first names them, so a document may load
-# one before it exists locally or in the workspace.
 SERVICE_WRITTEN = ("public/vendor/three.min.js", speaker_effects.ENGINE)
 
-# A target whose workspace already holds files the service put there ships their list beside
-# this script, as glob patterns from the workspace root: the hosted session's project holds
-# AIP's runtime scripts and the timeline's waveform peaks. One standing in the tree is the
-# service's, so the type check passes it; a missing one is still a missing reference unless
-# declared. A target without the list holds none.
 SERVICE_FILES = Path(__file__).with_name("service_files.json")
+# The export's frozen copy of the tree, written by the service and never published from here.
+EXPORT_SNAPSHOT = ("out", "export-snapshot")
 
 
 def service_file_patterns():
@@ -47,60 +66,110 @@ def service_file_patterns():
         return ()
     return tuple(json.loads(SERVICE_FILES.read_text(encoding="utf-8"))["present"])
 
-# The commit's code-drawn rules, judged on a document whose script paints a canvas; the
-# composition skill's code-drawn reference explains each code. Comments never count, and
+
 # the clock and determinism rules skip string literals too.
 JS_STRING_OR_COMMENT = re.compile(
     r"(?P<str>\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)"
-    r"|(?P<block>/\*.*?\*/)|(?P<line>//[^\n]*)", re.S)
+    r"|(?P<block>/\*.*?\*/)|(?P<line>//[^\n]*)",
+    re.DOTALL,
+)
 DRAWS = re.compile(r"\.\s*getContext\s*\(|\bWebGLRenderer\s*\(")
 WEBGL = re.compile(r"""\.\s*getContext\s*\(\s*(['"`])(?:experimental-)?webgl2?\1|\bWebGLRenderer\s*\(""")
 RELEASE = re.compile(r"\b(?:loseContext|forceContextLoss)\s*\(")
 CLOCK = re.compile(r"\b(?:requestAnimationFrame|setAnimationLoop|setTimeout|setInterval)\b")
-NONDETERMINISTIC = re.compile(
-    r"\bMath\s*\.\s*random\b|\bDate\s*\.\s*now\b|\bnew\s+Date\b|\bperformance\s*\.\s*now\b")
+NONDETERMINISTIC = re.compile(r"\bMath\s*\.\s*random\b|\bDate\s*\.\s*now\b|\bnew\s+Date\b|\bperformance\s*\.\s*now\b")
 THREE_SRC = re.compile(r"(?:^|/)three(?:\.min)?\.js$")
-# A read of the global that tests it; a bare `const T = window.THREE` at the top level does not.
 THREE_GUARD = re.compile(
     r"!\s*window\s*\.\s*THREE\b|\bif\s*\(\s*window\s*\.\s*THREE\b"
-    r"|\bwindow\s*\.\s*THREE\s*(?:&&|\|\||\?(?!\.)|[!=]==?)|\btypeof\s+(?:window\s*\.\s*)?THREE\b")
-# The `type` values a browser runs as JavaScript, compared without MIME parameters.
+    r"|\bwindow\s*\.\s*THREE\s*(?:&&|\|\||\?(?!\.)|[!=]==?)|\btypeof\s+(?:window\s*\.\s*)?THREE\b"
+)
 EXECUTABLE_SCRIPT_TYPES = {
-    "", "module", "application/ecmascript", "application/javascript", "application/x-ecmascript",
-    "application/x-javascript", "text/ecmascript", "text/javascript", "text/javascript1.0",
-    "text/javascript1.1", "text/javascript1.2", "text/javascript1.3", "text/javascript1.4",
-    "text/javascript1.5", "text/jscript", "text/livescript", "text/x-ecmascript", "text/x-javascript",
+    "",
+    "module",
+    "application/ecmascript",
+    "application/javascript",
+    "application/x-ecmascript",
+    "application/x-javascript",
+    "text/ecmascript",
+    "text/javascript",
+    "text/javascript1.0",
+    "text/javascript1.1",
+    "text/javascript1.2",
+    "text/javascript1.3",
+    "text/javascript1.4",
+    "text/javascript1.5",
+    "text/jscript",
+    "text/livescript",
+    "text/x-ecmascript",
+    "text/x-javascript",
 }
 
 
-# The files a root speaker `<audio src>` may play: a video's recorded voice or its Enhance voice copy, and
-# the addresses the delivery mix writes and repoints it at. Finishing repoints it at the mix of the
-# recorded voice, so any other file there is replaced unheard.
 MIX_AUDIO = re.compile(r"out/audio/(?:voice-)?[0-9a-f]+\.m4a|out/final_audio\.m4a")
 UNMANAGED_SPEAKER_AUDIO = (
     "The speaker <audio src> plays {!r}, a file the delivery mix does not own. The speaker's sound is the "
     "delivery mix: finishing points this src at a mix of the project's recorded voice, so a custom audio "
     "file here is replaced without notice and never heard in the export. Keep it on the recorded voice "
-    "(public/source.mp3, public/source.enhanced.mp3, or public/sources/<id>.mp3 for a later video).")
+    "(public/source.mp3, public/source.enhanced.mp3, or public/sources/<id>.mp3 for a later video)."
+)
+
+
+UNDRIVEN_NESTED_VIDEO = (
+    "This <video> sits inside a composition, and the web preview plays a nested video only as a "
+    "data-pip-src view or as managed footage, so this one stays on its first frame in the preview. "
+    "Do one of these: move it to a root clip on its own track in index.html; wire it as a "
+    "data-pip-src view with no src; or keep it nested as managed footage with src, "
+    'class="clip", data-start, data-duration and data-media-start.'
+)
+
+
+def preview_drives_nested_video(elements, index):
+    """Whether the web preview has a driver for the nested <video> at *index*: a data-pip-src view, or
+    footage with class="clip", data-start and a file in src or a <source> child."""
+    attrs = elements[index][1]
+    if "data-pip-src" in attrs:
+        return True
+    if "clip" not in (attrs.get("class") or "").split() or "data-start" not in attrs:
+        return False
+    sources = [attrs.get("src")]
+    for tag, child, _ in elements[index + 1 :]:
+        if tag != "source":
+            break
+        sources.append(child.get("src"))
+    return any(src and not src.startswith("data:") for src in sources)
 
 
 def unmanaged_speaker_audio(elements):
-    """One error per local file a root speaker `<audio>` plays that the delivery mix would replace.
-    The timeline's own audio tracks (`track-audio`) and other audio elements are not the speaker's."""
     errors = []
     for tag, attrs, depth in elements:
         classes = (attrs.get("class") or "").split()
-        if (tag != "audio" or depth or "track-audio" in classes
-                or not (attrs.get("id") == "speaker-audio" or source_files.SPEAKER_CLIP in classes)):
+        if (
+            tag != "audio"
+            or depth
+            or "track-audio" in classes
+            or not (attrs.get("id") == "speaker-audio" or source_files.SPEAKER_CLIP in classes)
+        ):
             continue
         src = attrs.get("src") or ""
         parts = urlsplit(src)
         path = _source_path(src)
-        if (not path or src.startswith(("#", "data:")) or parts.scheme or parts.netloc or path in RAW_AUDIO
-                or source_files.LATER_VOICE.match(path) or MIX_AUDIO.fullmatch(path)):
+        if (
+            not path
+            or src.startswith(("#", "data:"))
+            or parts.scheme
+            or parts.netloc
+            or path in RAW_AUDIO
+            or source_files.LATER_VOICE.match(path)
+            or MIX_AUDIO.fullmatch(path)
+        ):
             continue
-        item = {"code": "unmanaged_speaker_audio_src", "file": "index.html", "attribute": "src", "actual": src,
-                "message": UNMANAGED_SPEAKER_AUDIO.format(src)}
+        item = {
+            "code": "unmanaged_speaker_audio_src",
+            "file": "index.html",
+            "attribute": "src",
+            "actual": src,
+            "message": UNMANAGED_SPEAKER_AUDIO.format(src),
+        }
         if item not in errors:
             errors.append(item)
     return errors
@@ -157,13 +226,13 @@ class Document(HTMLParser):
 
 
 def code_drawn(doc):
-    """The code-drawn error and warning codes one parsed document earns."""
     source = "\n".join(doc.scripts)
     with_strings = JS_STRING_OR_COMMENT.sub(lambda match: match.group("str") or " ", source)
     code = JS_STRING_OR_COMMENT.sub(" ", source)
     draws = DRAWS.search(with_strings) is not None
-    loads_three = any(tag == "script" and THREE_SRC.search((attrs.get("src") or "").split("?")[0])
-        for tag, attrs, _ in doc.elements)
+    loads_three = any(
+        tag == "script" and THREE_SRC.search((attrs.get("src") or "").split("?")[0]) for tag, attrs, _ in doc.elements
+    )
     errors, warnings = [], []
     if draws and CLOCK.search(code):
         errors.append("code_drawn_clock")
@@ -176,186 +245,310 @@ def code_drawn(doc):
     return errors, warnings
 
 
-def check(root, remote_files=()):
-    root = Path(root).resolve()
-    errors, warnings = [], []
+def _add_issue(root, collection, code, path=None, attribute=None, **detail):
+    item = {"code": code}
+    if path is not None:
+        item["file"] = path.relative_to(root).as_posix()
+    if attribute:
+        item["attribute"] = attribute
+    item.update(detail)
+    if item not in collection:
+        collection.append(item)
+
+
+def _check_reference(state, value, owner, attribute, base=None):
+    root, declared, errors, _warnings = state
+    if not value or value.startswith(("#", "data:")):
+        return None
+    parts = urlsplit(value)
+    if parts.scheme or parts.netloc:
+        _add_issue(root, errors, "remote_reference_unsupported", owner, attribute)
+        return None
+    candidate = ((base or root) / unquote(parts.path)).resolve()
+    if not candidate.is_relative_to(root):
+        _add_issue(root, errors, "reference_outside_workspace", owner, attribute)
+        return None
+    if not candidate.is_file() and candidate not in declared:
+        _add_issue(root, errors, "missing_local_reference", owner, attribute)
+    return candidate
+
+
+def _check_element_timing(root, path, attrs, errors):
+    for key in ("data-start", "data-media-start", "data-duration"):
+        if key not in attrs:
+            continue
+        try:
+            number = float(attrs[key])
+            valid = math.isfinite(number) and (number > 0 if key == "data-duration" else number >= 0)
+        except (ValueError, TypeError):
+            valid = False
+        if not valid:
+            _add_issue(root, errors, "invalid_timing", path, key)
+
+
+def _check_html_document(state, path, source):
+    root, _declared, errors, warnings = state
+    doc = Document()
+    doc.feed(source)
+    drawn_errors, drawn_warnings = code_drawn(doc)
+    for code in drawn_errors:
+        _add_issue(root, errors, code, path)
+    for code in drawn_warnings:
+        _add_issue(root, warnings, code, path)
+    for position, (tag, attrs, depth) in enumerate(doc.elements):
+        for key in ("src", "href", "data-composition-src", "data-pip-src"):
+            if key in attrs:
+                _check_reference(
+                    state,
+                    attrs[key],
+                    path,
+                    key,
+                    base=path.parent if tag == "script" else None,
+                )
+        _check_element_timing(root, path, attrs, errors)
+        if tag == "video" and (path != root / "index.html" or depth):
+            if preview_drives_nested_video(doc.elements, position):
+                _add_issue(root, warnings, "nested_video_requires_player_validation", path)
+            else:
+                detail = {"id": attrs["id"]} if attrs.get("id") else {}
+                _add_issue(
+                    root,
+                    errors,
+                    "nested_video_requires_player_validation",
+                    path,
+                    message=UNDRIVEN_NESTED_VIDEO,
+                    **detail,
+                )
+    for style in doc.styles:
+        for match in CSS_URL.finditer(style):
+            _check_reference(state, match[2], path, "css-url")
+    if path.relative_to(root).parts[:1] == ("compositions",):
+        for finding in stroke_visibility.check_html(source) + full_cover_ground.check_html(source):
+            code = finding["code"]
+            detail = {k: v for k, v in finding.items() if k != "code"}
+            _add_issue(root, errors, code, path, **detail)
+    return doc
+
+
+def _scan_workspace_files(state):
+    root, declared, errors, _warnings = state
     documents = {}
-    declared = set()
-
-    def issue(collection, code, path=None, attribute=None, **detail):
-        item = {"code": code}
-        if path is not None:
-            item["file"] = path.relative_to(root).as_posix()
-        if attribute:
-            item["attribute"] = attribute
-        item.update(detail)
-        if item not in collection:
-            collection.append(item)
-
-    declared.update((root / name).resolve() for name in SERVICE_WRITTEN)
-    for name in remote_files:
-        if name.startswith("render-engine/"):
-            name = name[len("render-engine/"):]
-        candidate = (root / name).resolve()
-        if urlsplit(name).scheme or not candidate.is_relative_to(root):
-            issue(errors, "invalid_service_file")
-        else:
-            declared.add(candidate)
-
-    def reference(value, owner, attribute, base=None):
-        """Resolve one reference. Media, images, stylesheets and data-* references in
-        an HTML document resolve from the root, whichever directory holds it, because
-        the editor mounts a composition's template into index.html. A script src and
-        a url() in a .css file resolve from their own file, as the export's page load
-        and CSS do (the editor re-points a composition's vendor script by file name)."""
-        if not value or value.startswith(("#", "data:")):
-            return None
-        parts = urlsplit(value)
-        if parts.scheme or parts.netloc:
-            issue(errors, "remote_reference_unsupported", owner, attribute)
-            return None
-        candidate = ((base or root) / unquote(parts.path)).resolve()
-        if not candidate.is_relative_to(root):
-            issue(errors, "reference_outside_workspace", owner, attribute)
-            return None
-        if not candidate.is_file() and candidate not in declared:
-            issue(errors, "missing_local_reference", owner, attribute)
-        return candidate
-
     service_files = service_file_patterns()
     for path in sorted(root.rglob("*")):
-        # Hidden entries are editor and OS metadata, never part of a publication.
-        if not path.is_file() or any(part.startswith(".") for part in path.relative_to(root).parts):
+        parts = path.relative_to(root).parts
+        if not path.is_file() or parts[:2] == EXPORT_SNAPSHOT or any(part.startswith(".") for part in parts):
             continue
         suffix = path.suffix.lower()
         relative = path.relative_to(root).as_posix()
-        if (suffix not in PROMOTABLE_SUFFIXES and path.resolve() not in declared
-                and not any(fnmatchcase(relative, pattern) for pattern in service_files)):
-            issue(errors, "unpromotable_type", path)
+        if (
+            suffix not in PROMOTABLE_SUFFIXES
+            and path.resolve() not in declared
+            and not any(fnmatchcase(relative, pattern) for pattern in service_files)
+        ):
+            _add_issue(root, errors, "unpromotable_type", path)
             continue
         if suffix not in {".html", ".css"}:
             continue
         if not path.resolve().is_relative_to(root):
-            issue(errors, "symlink_outside_workspace", path)
+            _add_issue(root, errors, "symlink_outside_workspace", path)
             continue
         try:
             source = path.read_text(encoding="utf-8")
         except (UnicodeError, OSError):
-            issue(errors, "unreadable_text", path)
+            _add_issue(root, errors, "unreadable_text", path)
             continue
         if suffix == ".css":
             for match in CSS_URL.finditer(source):
-                reference(match[2], path, "css-url", base=path.parent)
+                _check_reference(state, match[2], path, "css-url", base=path.parent)
             continue
-        doc = Document()
-        doc.feed(source)
-        documents[path] = doc
-        drawn_errors, drawn_warnings = code_drawn(doc)
-        for code in drawn_errors:
-            issue(errors, code, path)
-        for code in drawn_warnings:
-            issue(warnings, code, path)
-        for tag, attrs, depth in doc.elements:
-            for key in ("src", "href", "data-composition-src", "data-pip-src"):
-                if key in attrs:
-                    reference(attrs[key], path, key, base=path.parent if tag == "script" else None)
-            for key in ("data-start", "data-media-start", "data-duration"):
-                if key not in attrs:
-                    continue
-                try:
-                    number = float(attrs[key])
-                    valid = math.isfinite(number) and (number > 0 if key == "data-duration" else number >= 0)
-                except (ValueError, TypeError):
-                    valid = False
-                if not valid:
-                    issue(errors, "invalid_timing", path, key)
-            if tag == "video" and (path != root / "index.html" or depth):
-                issue(warnings, "nested_video_requires_player_validation", path)
-        for style in doc.styles:
-            for match in CSS_URL.finditer(style):
-                reference(match[2], path, "css-url")
+        documents[path] = _check_html_document(state, path, source)
+    return documents
 
-    index = documents.get(root / "index.html")
-    stages = [] if index is None else [attrs for _, attrs, depth in index.elements
-        if attrs.get("id") == "stage" and depth == 0]
+
+def _check_index_styles(root, index_path, warnings):
+    try:
+        index_html = index_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        _add_issue(root, warnings, "root_clips_share_box_unchecked", index_path)
+        return
+    try:
+        groups = root_boxes.shared_boxes(root, index_html)
+    except (OSError, UnicodeError, ValueError, RecursionError):
+        _add_issue(root, warnings, "root_clips_share_box_unchecked", index_path)
+        groups = []
+    for group in groups:
+        _add_issue(root, warnings, root_boxes.RULE, index_path, clips=group)
+    clip_id_selectors = speaker_clip_styles.speaker_clip_id_selectors(root, index_html)
+    if clip_id_selectors:
+        _add_issue(
+            root,
+            warnings,
+            speaker_clip_styles.RULE_SPEAKER_CLIP_ID,
+            index_path,
+            selectors=clip_id_selectors,
+            message=speaker_clip_styles.SPEAKER_CLIP_ID_MESSAGE,
+        )
+    behind_clips = speaker_clip_styles.root_videos_behind_speaker_cut(root, index_html)
+    if behind_clips:
+        _add_issue(
+            root,
+            warnings,
+            speaker_clip_styles.RULE_BEHIND_SPEAKER_CUT,
+            index_path,
+            clips=behind_clips,
+            message=speaker_clip_styles.BEHIND_SPEAKER_CUT_MESSAGE,
+        )
+
+
+def _check_index_document(root, index, errors, warnings):
+    stages = (
+        []
+        if index is None
+        else [attrs for _, attrs, depth in index.elements if attrs.get("id") == "stage" and depth == 0]
+    )
     if len(stages) != 1 or stages[0].get("data-composition-id") != "finecut-root":
-        issue(errors, "missing_or_invalid_root")
-    if index is not None:
-        for tag, attrs, depth in index.elements:
-            if (not depth and tag in {"video", "audio"}
-                    and "speaker-clip" in (attrs.get("class") or "").split()
-                    and attrs.get("preload") != "none"):
-                issue(warnings, "speaker_clip_eager_preload", root / "index.html")
-        # Root videos a grid or split stacks in one box: the commit's root_clips_share_box warning.
-        # Advice, never a reason the rest of preflight cannot answer: a tree it cannot judge says so.
-        try:
-            groups = root_boxes.shared_boxes(root, (root / "index.html").read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, ValueError, RecursionError):
-            issue(warnings, "root_clips_share_box_unchecked", root / "index.html")
-            groups = []
-        for group in groups:
-            issue(warnings, root_boxes.RULE, root / "index.html", clips=group)
-        effect_codes = speaker_effects.check(index.elements, index.motion_scripts)
-        for code in effect_codes or speaker_effects.sample(index.elements, index.motion_scripts):
-            if code == "speaker_effect_anchor_mismatch":
-                for detail in speaker_effects.anchor_mismatches(index.elements):
-                    issue(errors, code, root / "index.html", **detail)
-            else:
-                issue(errors, code, root / "index.html")
-        # A project cut from several videos: the commit's own refusals, element by element.
-        for item in (unmanaged_speaker_audio(index.elements)
-                     + source_files.issues(index.elements, source_files.read_script(root))):
-            if item not in errors:
-                errors.append(item)
+        _add_issue(root, errors, "missing_or_invalid_root")
+    if index is None:
+        return
+    index_path = root / "index.html"
+    for tag, attrs, depth in index.elements:
+        if (
+            not depth
+            and tag in {"video", "audio"}
+            and "speaker-clip" in (attrs.get("class") or "").split()
+            and attrs.get("preload") != "none"
+        ):
+            _add_issue(root, warnings, "speaker_clip_eager_preload", index_path)
+    _check_index_styles(root, index_path, warnings)
+    effect_codes = speaker_effects.check(index.elements, index.motion_scripts)
+    for code in effect_codes or speaker_effects.sample(index.elements, index.motion_scripts):
+        if code == "speaker_effect_anchor_mismatch":
+            for detail in speaker_effects.anchor_mismatches(index.elements):
+                _add_issue(root, errors, code, index_path, **detail)
+        else:
+            _add_issue(root, errors, code, index_path)
+    for item in unmanaged_speaker_audio(index.elements) + source_files.issues(
+        index.elements, source_files.read_script(root)
+    ):
+        if item not in errors:
+            errors.append(item)
+
+
+def _check_compositions(state, documents):
+    root, declared, errors, warnings = state
     for path, doc in documents.items():
         for _, attrs, _ in doc.elements:
             if "data-composition-src" not in attrs:
                 continue
-            target = reference(attrs["data-composition-src"], path, "data-composition-src")
+            target = _check_reference(
+                state,
+                attrs["data-composition-src"],
+                path,
+                "data-composition-src",
+            )
             child = documents.get(target)
             if child is None:
-                # The caption layer the service built and staged is declared with
-                # --remote-file and cannot be read here, so it is reported as a warning.
-                # Every other missing composition, declared or not, stays an error: its
-                # id and contents were never checked.
-                service_caption = (target is not None and target in declared
-                    and attrs.get("data-composition-id") == "narrator-captions")
-                issue(warnings if service_caption else errors, "composition_not_locally_inspectable", path)
+                service_caption = (
+                    target is not None
+                    and target in declared
+                    and attrs.get("data-composition-id") == "narrator-captions"
+                )
+                _add_issue(
+                    root,
+                    warnings if service_caption else errors,
+                    "composition_not_locally_inspectable",
+                    path,
+                )
                 continue
             identifier = attrs.get("data-composition-id")
-            matches = [values for _, values, depth in child.elements
-                if depth > 0 and identifier and values.get("data-composition-id") == identifier]
+            matches = [
+                values
+                for _, values, depth in child.elements
+                if depth > 0 and identifier and values.get("data-composition-id") == identifier
+            ]
             if len(matches) != 1:
-                issue(errors, "composition_id_mismatch", path)
+                _add_issue(root, errors, "composition_id_mismatch", path)
+
+
+def _attach_plan(root, index, result):
+    plan = plan_check.plan_path(root)
+    if index is None or not plan.is_file():
+        return
+    try:
+        result["plan"] = plan_check.check(plan, index.elements)
+    except Exception as error:  # noqa: BLE001 - brief check failures report in result["plan"], never abort preflight
+        result["plan"] = [
+            {
+                "check": "brief",
+                "ok": False,
+                "detail": f"{plan_check.PLAN_FILE} could not be checked ({type(error).__name__})",
+            }
+        ]
+    try:
+        receipt = plan_receipt.receipt(plan, result["plan"])
+    except Exception:  # noqa: BLE001 - receipt is analytics only and never fails preflight
+        receipt = None
+    if receipt is not None:
+        result["plan_receipt"] = receipt
+
+
+def check(root, remote_files=()):
+    root = Path(root).resolve()
+    errors, warnings = [], []
+    declared = {(root / name).resolve() for name in SERVICE_WRITTEN}
+    for raw_name in remote_files:
+        name = raw_name.removeprefix("render-engine/")
+        candidate = (root / name).resolve()
+        if urlsplit(name).scheme or not candidate.is_relative_to(root):
+            _add_issue(root, errors, "invalid_service_file")
+        else:
+            declared.add(candidate)
+    state = (root, declared, errors, warnings)
+    documents = _scan_workspace_files(state)
+    index = documents.get(root / "index.html")
+    _check_index_document(root, index, errors, warnings)
+    _check_compositions(state, documents)
     script = root / EDITING_SCRIPT
     if script.exists() or script in declared:
         try:
             validate_workspace(root)
         except (ValueError, OSError, UnicodeError) as error:
             code = str(error) if isinstance(error, ValueError) else "editing_script_unreadable"
-            issue(errors, code, script, **refusal_fields(error), **caption_refusal_fields(error))
-    result = {"ok": not errors, "html_files": len(documents), "errors": errors, "warnings": warnings,
-              "scope": "Static checks only; no playback, editability, or export validation."}
-    # A new project's plan sits beside the workspace; holding the edit to it never blocks the
+            _add_issue(
+                root,
+                errors,
+                code,
+                script,
+                **refusal_fields(error),
+                **caption_refusal_fields(error),
+            )
+    result = {
+        "ok": not errors,
+        "html_files": len(documents),
+        "errors": errors,
+        "warnings": warnings,
+        "scope": "Static checks only; no playback, editability, or export validation.",
+    }
     # publication, because the plan's own rules decide which choice gives way in a conflict.
-    plan = plan_check.plan_path(root)
-    if index is not None and plan.is_file():
-        try:
-            result["plan"] = plan_check.check(plan, index.elements)
-        except Exception as error:  # a malformed brief must never cost the workspace its own checks
-            result["plan"] = [{"check": "brief", "ok": False,
-                               "detail": f"{plan_check.PLAN_FILE} could not be checked ({type(error).__name__})"}]
+    _attach_plan(root, index, result)
     return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("workspace", type=Path)
-    parser.add_argument("--remote-file", action="append", default=[],
-                        help="Workspace-relative file confirmed staged by the service; repeat per file")
-    parser.add_argument("--sync-editing-script", action="store_true",
-                        help="Name the speaker clips in index.html and synchronize the fetched editing document "
-                             "before checking; upload each file synchronized_files lists with index.html")
+    parser.add_argument(
+        "--remote-file",
+        action="append",
+        default=[],
+        help="Workspace-relative file confirmed staged by the service; repeat per file",
+    )
+    parser.add_argument(
+        "--sync-editing-script",
+        action="store_true",
+        help="Name the speaker clips in index.html and synchronize the fetched editing document "
+        "before checking; upload each file synchronized_files lists with index.html",
+    )
     args = parser.parse_args()
     synchronized_files = None
     if args.sync_editing_script:
@@ -364,19 +557,20 @@ def main():
         except (ValueError, OSError, UnicodeError) as error:
             code = str(error) if isinstance(error, ValueError) else "editing_script_unreadable"
             errors = [{"code": code, **refusal_fields(error), **caption_refusal_fields(error)}]
-            # The sync refuses a hand-made speaker audio file under its own code; say why it is refused.
             try:
                 doc = Document()
                 doc.feed((args.workspace / "index.html").read_text(encoding="utf-8"))
                 errors += unmanaged_speaker_audio(doc.elements)
             except (OSError, UnicodeError):
                 pass
-            print(json.dumps({"ok": False, "errors": errors, "warnings": []}))
+            print(
+                json.dumps({"ok": False, "errors": errors, "warnings": []}, separators=(",", ":"), ensure_ascii=False)
+            )
             return 1
     result = check(args.workspace, args.remote_file)
     if synchronized_files is not None:
         result["synchronized_files"] = synchronized_files
-    print(json.dumps(result, separators=(",", ":")))
+    print(json.dumps(result, separators=(",", ":"), ensure_ascii=False))
     return 0 if result["ok"] else 1
 
 
