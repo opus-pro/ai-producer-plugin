@@ -10,7 +10,7 @@ Python 3.9 or newer is sufficient for the offline checks:
 python3 scripts/test.py
 ```
 
-The suite validates host identities, marketplace entries, MCP version headers, skill structure, package-relative Markdown links, the absence of lifecycle hooks, and the release rules. No authentication or hosted processing is performed.
+The suite validates host identities, marketplace entries, MCP version headers, skill structure, package-relative Markdown links, Claude Code hooks in `.claude-plugin/hooks.json` (and the absence of lifecycle hooks for Codex, Cursor, and Antigravity), and the release rules. No authentication or hosted processing is performed.
 
 For packaging changes, validate the marketplace and bundle with Claude Code, test marketplace discovery in an isolated Codex profile, and load the local package in Cursor to confirm skill discovery and MCP server registration. Run `agy plugin validate --strict antigravity/aip` and verify package installation in Antigravity. Report client versions and distinguish static validation from authenticated integration checks. CI runs on GitHub-hosted runners without service credentials; private integration checks are maintained separately.
 
@@ -18,7 +18,7 @@ For packaging changes, validate the marketplace and bundle with Claude Code, tes
 
 This repository publishes the client plugin. The packages (`plugins/aip/` and `antigravity/aip/`) and all three marketplace manifests are generated from OpusClip's plugin source, which also runs the behavioral tests. They reach this repository as reviewed pull requests. Report a package problem as an issue. Release history, release tooling, and this repository's documentation are edited here. Do not introduce employee environments, private fixtures, internal notification integrations, or organization-specific release orchestration.
 
-Preserve the `ai-producer-plugins` marketplace identifier, `aip` plugin name, and `ai-producer` MCP server name unless a change includes an explicit migration. The plugin contains no lifecycle hooks or self-update commands. Users manage installation and updates through their client.
+Preserve the `ai-producer-plugins` marketplace identifier, `aip` plugin name, and `ai-producer` MCP server name unless a change includes an explicit migration. Claude Code hooks are scoped to `plugins/aip/.claude-plugin/hooks.json` and reference only packaged scripts; Codex, Cursor, and Antigravity packages carry no lifecycle hooks, and the plugin contains no self-update commands. Users manage installation and updates through their client.
 
 ## Decision card bundle
 

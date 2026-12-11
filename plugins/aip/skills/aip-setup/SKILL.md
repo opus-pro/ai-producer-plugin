@@ -79,6 +79,7 @@ When it is refused, act on what the refusal says, once, and do not repeat the sa
 
 - **The attachment could not be downloaded** (no file arrived, or its address was refused): resending the same call fails the same way. Give the user both ways forward: attach the video again from ChatGPT on the web, or upload it on the AI Producer website and continue there.
 - **Not a supported video, too long, or too large:** say which, as the refusal states it, and ask for a video that fits.
+- **Several videos that together come to more than one project holds:** say what they come to, as the refusal states it, and offer to split them across projects or to use smaller files. Start from part of them only once the user has said which videos go together.
 - **Credits, free usage, or the day's project limit:** say what ran out and when it resets, and pass on a top-up or upgrade link when the refusal carries one. Nothing was charged.
 - **Busy, or a download that broke off and is marked retryable:** wait the time the refusal gives, then try once more. A second failure gets the same two ways forward as an attachment that could not be downloaded.
 - **The connection needs to sign in again:** go back to the connect step in step 1.

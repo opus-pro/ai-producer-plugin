@@ -1,10 +1,12 @@
 # AI Producer workspace format
 
-Before source upload, check the format and size: `.mp4`, `.mov`, or `.webm`; at most 5 GB; up to 60 minutes. Read the duration only from metadata the host already provides; do not install a media tool to measure it. When the duration stays unknown, submit and let the service enforce the limit. Recommend compression for larger files. Exports follow the source frame rate by default, capped at 30 fps.
+Before source upload, check the format and size: `.mp4`, `.mov`, or `.webm`; at most 5 GB a file; up to 60 minutes. Read the duration only from metadata the host already provides; do not install a media tool to measure it. When the duration stays unknown, submit and let the service enforce the limit. Recommend compression for larger files. Exports follow the source frame rate by default, capped at 30 fps.
+
+One project holds at most 5 GB of videos and files together: its videos, the files attached to it, and uploads waiting for a commit. A start, an added video or a workspace upload that would take it past that is refused as `project_bytes_over_budget`, and nothing it asked for was added. Tell the user what the refusal's `error` says the project holds and what the request would add, and offer to start a new project for the rest, or to use smaller files. Do not send the same request again unchanged.
 
 The entry is `render-engine/index.html`. Supporting documents go in `compositions/`, assets in `public/`, styles in `styles/`, and fonts in `fonts/`, all beneath `render-engine/`.
 
-The workspace accepts HTML, CSS, JSON, images (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.avif`), fonts (`.woff`, `.woff2`, `.ttf`, `.otf`), video (`.mp4`, `.mov`, `.webm`), and audio (`.mp3`, `.wav`, `.m4a`, `.ogg`). Any other type, scripts and `.svg` files included, is rejected at signing and refused at commit as `unpromotable_type`: use the runtime scripts provided by the project and write vector graphics inline in the HTML. HTML is limited to 64 KiB per file; `narrator_captions.html` to 4 MiB.
+The workspace accepts HTML, CSS, JSON, images (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.avif`), fonts (`.woff`, `.woff2`, `.ttf`, `.otf`), video (`.mp4`, `.mov`, `.webm`), and audio (`.mp3`, `.wav`, `.m4a`, `.ogg`). Any other type, scripts and `.svg` files included, is rejected at signing and refused at commit as `unpromotable_type`: use the runtime scripts provided by the project and write vector graphics inline in the HTML. HTML is limited to 64 KiB per file; `index.html` to 1 MiB and `narrator_captions.html` to 4 MiB.
 
 An editable effect or caption is a composition document containing a `<template>`, mounted from the entry:
 
