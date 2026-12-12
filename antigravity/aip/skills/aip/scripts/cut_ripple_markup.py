@@ -1,52 +1,109 @@
-"""Edit an HTML page in place, read its style rules by id, and write numbers as JavaScript does.
-
-The cut ripple helper (cut_ripple.py) reads and writes index.html through this module, so it
-changes only the attributes, rules and elements it means to and leaves every other byte as it
-was, and it formats and parses times the way the editor's own JavaScript does.
-"""
-
-from decimal import Decimal
-from html.parser import HTMLParser
 import math
 import re
-
+from decimal import Decimal
+from html.parser import HTMLParser
 
 DELETED_ATTR = "data-aip-deleted"
 DELETED_STYLE_ATTR = "data-aip-deleted-rule"
-DELETED_CSS_RULE = "[%s] { visibility: hidden !important; }" % DELETED_ATTR
-# The editor's HTML parser builds the tree from these tables: the elements that never hold content,
-# the open tags that close the elements they name, the roots of SVG and MathML where a self-closing
-# tag closes, and the elements inside them where HTML resumes.
-VOID_TAGS = frozenset({"area", "base", "basefont", "br", "col", "command", "embed", "frame", "hr", "img", "input",
-                       "isindex", "keygen", "link", "meta", "param", "source", "track", "wbr"})
+DELETED_CSS_RULE = f"[{DELETED_ATTR}] {{ visibility: hidden !important; }}"
+VOID_TAGS = frozenset(
+    {
+        "area",
+        "base",
+        "basefont",
+        "br",
+        "col",
+        "command",
+        "embed",
+        "frame",
+        "hr",
+        "img",
+        "input",
+        "isindex",
+        "keygen",
+        "link",
+        "meta",
+        "param",
+        "source",
+        "track",
+        "wbr",
+    }
+)
 _P = frozenset({"p"})
 _FORM = frozenset({"input", "option", "optgroup", "select", "button", "datalist", "textarea"})
 OPEN_IMPLIES_CLOSE = {
-    "tr": frozenset({"tr", "th", "td"}), "th": frozenset({"th"}), "td": frozenset({"thead", "th", "td"}),
-    "body": frozenset({"head", "link", "script"}), "li": frozenset({"li"}),
-    "option": frozenset({"option"}), "optgroup": frozenset({"optgroup", "option"}),
-    "dd": frozenset({"dd", "dt"}), "dt": frozenset({"dd", "dt"}), "rt": frozenset({"rt", "rp"}),
-    "rp": frozenset({"rt", "rp"}), "tbody": frozenset({"thead", "tbody"}), "tfoot": frozenset({"thead", "tbody"}),
-    **{tag: _FORM for tag in ("select", "input", "output", "button", "datalist", "textarea")},
-    **{tag: _P for tag in ("p", "h1", "h2", "h3", "h4", "h5", "h6", "address", "article", "aside", "blockquote",
-                           "details", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form", "header",
-                           "hr", "main", "nav", "ol", "pre", "section", "table", "ul")},
+    "tr": frozenset({"tr", "th", "td"}),
+    "th": frozenset({"th"}),
+    "td": frozenset({"thead", "th", "td"}),
+    "body": frozenset({"head", "link", "script"}),
+    "li": frozenset({"li"}),
+    "option": frozenset({"option"}),
+    "optgroup": frozenset({"optgroup", "option"}),
+    "dd": frozenset({"dd", "dt"}),
+    "dt": frozenset({"dd", "dt"}),
+    "rt": frozenset({"rt", "rp"}),
+    "rp": frozenset({"rt", "rp"}),
+    "tbody": frozenset({"thead", "tbody"}),
+    "tfoot": frozenset({"thead", "tbody"}),
+    **dict.fromkeys(("select", "input", "output", "button", "datalist", "textarea"), _FORM),
+    **dict.fromkeys(
+        (
+            "p",
+            "h1",
+            "h2",
+            "h3",
+            "h4",
+            "h5",
+            "h6",
+            "address",
+            "article",
+            "aside",
+            "blockquote",
+            "details",
+            "div",
+            "dl",
+            "fieldset",
+            "figcaption",
+            "figure",
+            "footer",
+            "form",
+            "header",
+            "hr",
+            "main",
+            "nav",
+            "ol",
+            "pre",
+            "section",
+            "table",
+            "ul",
+        ),
+        _P,
+    ),
 }
 FOREIGN_ROOTS = frozenset({"svg", "math"})
-HTML_INTEGRATION = frozenset({"mi", "mo", "mn", "ms", "mtext", "annotation-xml", "foreignobject", "desc", "title"})
+HTML_INTEGRATION = frozenset(
+    {
+        "mi",
+        "mo",
+        "mn",
+        "ms",
+        "mtext",
+        "annotation-xml",
+        "foreignobject",
+        "desc",
+        "title",
+    }
+)
 GROUPING_AT_RULES = frozenset({"media", "supports", "layer", "container", "scope", "document"})
 
-# The whitespace JavaScript's trim, \s and Number() strip, which the editor's readers use.
-JS_SPACE = frozenset("\t\n\v\f\r \u00a0\u1680\u2028\u2029\u202f\u205f\u3000\ufeff"
-                     + "".join(chr(c) for c in range(0x2000, 0x200b)))
+JS_SPACE = frozenset(
+    "\t\n\v\f\r \u00a0\u1680\u2028\u2029\u202f\u205f\u3000\ufeff" + "".join(chr(c) for c in range(0x2000, 0x200B))
+)
 JS_SPACE_CLASS = "[" + "".join(sorted(JS_SPACE)).replace("\\", "\\\\").replace("]", "\\]") + "]"
 _DECIMAL = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
 _FLOAT_PREFIX = re.compile(r"[+-]?(?:Infinity|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)")
 _RADIX = {"x": 16, "o": 8, "b": 2}
 _RADIX_LITERAL = re.compile(r"0(?:[xX][0-9a-fA-F]+|[oO][0-7]+|[bB][01]+)")
-
-
-# --- JavaScript number semantics -------------------------------------------------------------
 
 
 def js_trim(text):
@@ -59,7 +116,6 @@ def js_trim(text):
 
 
 def js_number(raw):
-    """``Number(raw)`` for a string."""
     text = js_trim(raw)
     if text == "":
         return 0.0
@@ -75,7 +131,6 @@ def js_number(raw):
 
 
 def js_parse_float(raw):
-    """``Number.parseFloat(raw)``: the longest number at the start, after leading whitespace."""
     start = 0
     while start < len(raw) and raw[start] in JS_SPACE:
         start += 1
@@ -89,26 +144,14 @@ def js_parse_float(raw):
 
 
 def js_round(value):
-    """``Math.round``: the nearest integer, a half rounding toward positive infinity."""
     if not math.isfinite(value):
         return value
     floor = math.floor(value)
     return float(floor + 1) if value - floor >= 0.5 else float(floor)
 
 
-def js_str(value):
-    """``String(number)``: the shortest digits that read back as ``value``, as JavaScript lays them out."""
-    if value != value:
-        return "NaN"
-    if math.isinf(value):
-        return "Infinity" if value > 0 else "-Infinity"
-    if value == 0:
-        return "0"
-    sign = "-" if value < 0 else ""
-    _, digit_tuple, exponent = Decimal(repr(abs(value))).normalize().as_tuple()
-    digits = "".join(str(digit) for digit in digit_tuple)
+def _js_decimal_str(sign, digits, n):
     k = len(digits)
-    n = k + exponent
     if k <= n <= 21:
         return sign + digits + "0" * (n - k)
     if 0 < n <= 21:
@@ -117,7 +160,20 @@ def js_str(value):
         return sign + "0." + "0" * (-n) + digits
     power = n - 1
     mantissa = digits if k == 1 else digits[0] + "." + digits[1:]
-    return "%s%se%s%d" % (sign, mantissa, "+" if power >= 0 else "-", abs(power))
+    return f"{sign}{mantissa}e{'+' if power >= 0 else '-'}{abs(power)}"
+
+
+def js_str(value):
+    if math.isnan(value):
+        return "NaN"
+    if math.isinf(value):
+        return "Infinity" if value > 0 else "-Infinity"
+    if value == 0:
+        return "0"
+    sign = "-" if value < 0 else ""
+    _, digit_tuple, exponent = Decimal(repr(abs(value))).normalize().as_tuple()
+    digits = "".join(str(digit) for digit in digit_tuple)
+    return _js_decimal_str(sign, digits, len(digits) + exponent)
 
 
 def round_source_time(value):
@@ -125,11 +181,7 @@ def round_source_time(value):
 
 
 def sec_attr(value):
-    """How the editor writes a time: rounded to the millisecond, never below 0."""
     return js_str(max(0.0, round_source_time(value)))
-
-
-# --- A document edited in place --------------------------------------------------------------
 
 
 _TAG_NAME = re.compile(r"<[^\s/>]+")
@@ -137,7 +189,6 @@ _ATTRIBUTE = re.compile(r"""([^\s"'>/=]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s>]*))?""
 
 
 def _attribute_spans(raw):
-    """Each attribute of a raw start tag: lower-cased name, its span, and its value's span (None without one)."""
     spans = []
     position = _TAG_NAME.match(raw).end()
     seen = set()
@@ -166,7 +217,6 @@ def _escape_attribute(value):
 
 
 def _render_start_tag(raw, changes):
-    """``raw`` with each changed attribute rewritten in place, removed, or appended before the tag's close."""
     tag = raw
     for name, value in changes.items():
         current = {span[0]: span for span in _attribute_spans(tag)}
@@ -177,15 +227,15 @@ def _render_start_tag(raw, changes):
                     start -= 1
                 tag = tag[:start] + tag[end:]
             else:
-                written = tag[start:value_span[0]] if value_span is not None else tag[start:end] + "="
-                tag = tag[:start] + written + '"%s"' % _escape_attribute(value) + tag[end:]
+                written = tag[start : value_span[0]] if value_span is not None else tag[start:end] + "="
+                tag = tag[:start] + written + f'"{_escape_attribute(value)}"' + tag[end:]
         elif value is not None:
             close = len(tag) - 1
             if tag.endswith("/>"):
                 close -= 1
             while close > 0 and tag[close - 1].isspace():
                 close -= 1
-            tag = tag[:close] + ' %s="%s"' % (name, _escape_attribute(value)) + tag[close:]
+            tag = tag[:close] + f' {name}="{_escape_attribute(value)}"' + tag[close:]
     return tag
 
 
@@ -204,7 +254,6 @@ class Element:
         self.text = None
         self.text_changed = False
         self.inner = ""
-        # Whether the element's end is in its own bytes: an end tag, a void element, or a self-closed SVG one.
         self.own_end = False
         self.in_template = parent is not None and (parent.in_template or parent.tag == "template")
         self.foreign = tag in FOREIGN_ROOTS or (tag not in HTML_INTEGRATION and parent is not None and parent.foreign)
@@ -234,21 +283,20 @@ class Element:
         return False
 
     def implied_close(self):
-        """The end tags that close this element where its end is only implied: every element still open inside it there,
-        innermost first, then its own. Empty when its end is in its own bytes."""
         if self.own_end:
             return ""
-        chain = [node for node in self.descendants()
-                 if node.start is not None and not node.own_end and node.outer_end == self.outer_end]
-        return "".join("</%s>" % node.tag for node in reversed(chain)) + "</%s>" % self.tag
+        chain = [
+            node
+            for node in self.descendants()
+            if node.start is not None and not node.own_end and node.outer_end == self.outer_end
+        ]
+        return "".join(f"</{node.tag}>" for node in reversed(chain)) + f"</{self.tag}>"
 
     def start_tag(self):
         return _render_start_tag(self.raw, self.changes) if self.changes else self.raw
 
 
 class Document(HTMLParser):
-    """An HTML text and its element tree, written back with only the edited bytes changed."""
-
     def __init__(self, text):
         super().__init__(convert_charrefs=True)
         self.source = text
@@ -288,7 +336,6 @@ class Document(HTMLParser):
         parent = self._open[-1]
         element = Element(tag, raw, values, parent, start, start + len(raw))
         parent.children.append(element)
-        # A self-closing tag closes only in SVG or MathML; elsewhere it opens the element, as in HTML.
         if tag in VOID_TAGS or (self_closing and element.foreign):
             element.outer_end = element.start_end
             element.own_end = True
@@ -310,7 +357,7 @@ class Document(HTMLParser):
             return
         for position in range(len(self._open) - 1, 0, -1):
             if self._open[position].tag == tag:
-                for element in self._open[position + 1:]:
+                for element in self._open[position + 1 :]:
                     self._close(element, start)
                 matched = self._open[position]
                 matched.outer_end = end
@@ -322,45 +369,47 @@ class Document(HTMLParser):
             self._implied(tag, end)
 
     def _implied(self, tag, at):
-        """The empty element a stray </p> or </br> stands for: in the tree, with no bytes of its own to rewrite."""
         parent = self._open[-1]
-        element = Element(tag, "<%s>" % tag, {}, parent, None, at)
+        element = Element(tag, f"<{tag}>", {}, parent, None, at)
         element.outer_end = at
         parent.children.append(element)
 
     def _finish(self, element):
         for child in element.children:
             if child.tag in ("style", "script"):
-                child.text = self.source[child.start_end:child.content_end]
-            child.inner = self.source[child.start_end:child.outer_end]
+                child.text = self.source[child.start_end : child.content_end]
+            child.inner = self.source[child.start_end : child.outer_end]
             self._finish(child)
-
-    # Queries, over the live tree and outside <template> contents, in document order.
 
     def elements(self):
         return (element for element in self.root.descendants() if not element.in_template)
 
     def by_id(self, element_id):
-        return next((element for element in self.elements() if element.get("id") == element_id), None)
+        return next(
+            (element for element in self.elements() if element.get("id") == element_id),
+            None,
+        )
 
     def first(self, tag):
         return next((element for element in self.elements() if element.tag == tag), None)
 
     def stage_children(self):
-        return [child for stage in self.elements() if stage.get("id") == "stage"
-                for child in stage.children if not child.in_template]
+        return [
+            child
+            for stage in self.elements()
+            if stage.get("id") == "stage"
+            for child in stage.children
+            if not child.in_template
+        ]
 
     def style_elements(self):
         return [element for element in self.elements() if element.tag == "style"]
-
-    # Edits.
 
     def set_text(self, element, text):
         element.text = text
         element.text_changed = True
 
     def insert_after(self, previous, element):
-        """Place a new element right after ``previous``, in the tree and in the written text."""
         siblings = previous.parent.children
         siblings.insert(siblings.index(previous) + 1, element)
         element.parent = previous.parent
@@ -377,9 +426,9 @@ class Document(HTMLParser):
 
     def _outer(self, element):
         if element.start is None:
-            body = element.inner if element.text is None else element.text + "</%s>" % element.tag
+            body = element.inner if element.text is None else element.text + f"</{element.tag}>"
             return element.start_tag() + body + element.close_text
-        return self.source[element.start:element.outer_end]
+        return self.source[element.start : element.outer_end]
 
     def serialize(self):
         edits = []
@@ -391,14 +440,25 @@ class Document(HTMLParser):
             if element.text_changed:
                 edits.append((element.start_end, 1, element.content_end, element.text))
         for anchor, elements in self._inserts.values():
-            # An element whose end is implied would take what follows it as children, so it is closed first, as the
-            # editor writes it once a piece follows it.
             closing = anchor.implied_close()
-            edits.append((anchor.outer_end, 0, anchor.outer_end,
-                          closing + "".join(self._outer(element) for element in elements)))
+            edits.append(
+                (
+                    anchor.outer_end,
+                    0,
+                    anchor.outer_end,
+                    closing + "".join(self._outer(element) for element in elements),
+                )
+            )
         for parent, elements in self._appended.values():
             offset = parent.content_end if parent.content_end is not None else parent.outer_end
-            edits.append((offset, 0, offset, "".join(self._outer(element) for element in elements)))
+            edits.append(
+                (
+                    offset,
+                    0,
+                    offset,
+                    "".join(self._outer(element) for element in elements),
+                )
+            )
         edits.sort(key=lambda edit: (edit[0], edit[1]))
         out = []
         cursor = 0
@@ -411,7 +471,6 @@ class Document(HTMLParser):
 
 
 def clone_element(original):
-    """A copy of ``original`` as it is now, with its markup inside, not yet placed."""
     clone = Element(original.tag, original.raw, dict(original.attrs), None)
     clone.changes = dict(original.changes)
     clone.inner = original.inner
@@ -423,19 +482,18 @@ def clone_element(original):
 
 
 def new_element(tag, attrs, text):
-    raw = "<%s%s>" % (tag, "".join(' %s="%s"' % (name, _escape_attribute(value)) for name, value in attrs))
+    raw = "<{}{}>".format(
+        tag,
+        "".join(f' {name}="{_escape_attribute(value)}"' for name, value in attrs),
+    )
     element = Element(tag, raw, dict(attrs), None)
     element.text = text
     element.close_text = ""
     return element
 
 
-# --- Style rules that name an id -------------------------------------------------------------
-
-
 def _is_ident_char(char):
-    # A character at or past U+00A0 continues an identifier, so #cam-1 does not name #cam-1x.
-    return char.isascii() and (char.isalnum() or char in "_-\\") or ord(char) >= 0xA0
+    return (char.isascii() and (char.isalnum() or char in "_-\\")) or ord(char) >= 0xA0
 
 
 def _skip_string(css, i):
@@ -455,7 +513,7 @@ def _skip_opaque(css, i):
     char = css[i] if i < len(css) else ""
     if char in ('"', "'"):
         return _skip_string(css, i)
-    return _skip_comment(css, i) if char == "/" and css[i + 1:i + 2] == "*" else i
+    return _skip_comment(css, i) if char == "/" and css[i + 1 : i + 2] == "*" else i
 
 
 def _next_depth(char, depth):
@@ -501,7 +559,7 @@ def _close_of(css, open_at, to):
 def _skip_blank(css, i, to):
     j = i
     while j < to:
-        skipped = _skip_comment(css, j) if css[j] == "/" and css[j + 1:j + 2] == "*" else j
+        skipped = _skip_comment(css, j) if css[j] == "/" and css[j + 1 : j + 2] == "*" else j
         if skipped != j:
             j = skipped
         elif css[j] in JS_SPACE:
@@ -512,7 +570,6 @@ def _skip_blank(css, i, to):
 
 
 def _style_rules(css, start=0, to=None):
-    """Every style rule in ``css[start:to]`` as (start, open, end), inside grouping at-rules too."""
     to = len(css) if to is None else to
     rules = []
     i = _skip_blank(css, start, to)
@@ -561,14 +618,13 @@ def _id_mentions(selector, element_id):
     hashed = "#" + _css_ident(element_id)
     at = selector.find(hashed)
     while at >= 0:
-        following = selector[at + len(hashed):at + len(hashed) + 1]
+        following = selector[at + len(hashed) : at + len(hashed) + 1]
         if following == "" or not _is_ident_char(following):
             hits.append((at, len(hashed), False))
         at = selector.find(hashed, at + 1)
     space = JS_SPACE_CLASS + "*"
     pattern = r"\[" + space + "id" + space + "=" + space + r"([\"']?)" + re.escape(element_id) + r"\1" + space + r"\]"
-    for match in re.finditer(pattern, selector):
-        hits.append((match.start(), len(match.group(0)), True))
+    hits.extend((match.start(), len(match.group(0)), True) for match in re.finditer(pattern, selector))
     return sorted(hits)
 
 
@@ -577,16 +633,18 @@ def _rename_id(selector, old, new):
     cursor = 0
     for index, length, quoted in _id_mentions(selector, old):
         out.append(selector[cursor:index])
-        out.append('[id="%s"]' % new if quoted else "#" + _css_ident(new))
+        out.append(f'[id="{new}"]' if quoted else "#" + _css_ident(new))
         cursor = index + length
     out.append(selector[cursor:])
     return "".join(out)
 
 
 def css_names_id(css, element_id):
-    return any(_id_mentions(selector, element_id)
-               for start, open_at, _ in _style_rules(css)
-               for selector in _split_selectors(css[start:open_at]))
+    return any(
+        _id_mentions(selector, element_id)
+        for start, open_at, _ in _style_rules(css)
+        for selector in _split_selectors(css[start:open_at])
+    )
 
 
 def _copied_rule_text(rule_text, old, new):
@@ -597,7 +655,10 @@ def _copied_rule_text(rule_text, old, new):
     named = [selector for selector in _split_selectors(rule_text[start:open_at]) if _id_mentions(selector, old)]
     if not named:
         return None
-    return "%s %s" % (", ".join(_rename_id(selector, old, new) for selector in named), rule_text[open_at:end])
+    return "{} {}".format(
+        ", ".join(_rename_id(selector, old, new) for selector in named),
+        rule_text[open_at:end],
+    )
 
 
 def _indent_at(css, index):
@@ -607,7 +668,6 @@ def _indent_at(css, index):
 
 
 def copy_id_rules(css, old, new):
-    """``css`` with a copy of every rule that names ``old``, right after it, naming ``new``."""
     if old == new or css_names_id(css, new):
         return css
     out = []
@@ -615,7 +675,7 @@ def copy_id_rules(css, old, new):
     for start, _, end in _style_rules(css):
         copy = _copied_rule_text(css[start:end], old, new)
         if copy is not None:
-            out.append("%s\n%s%s" % (css[cursor:end], _indent_at(css, start), copy))
+            out.append(f"{css[cursor:end]}\n{_indent_at(css, start)}{copy}")
             cursor = end
     out.append(css[cursor:])
     return "".join(out)
@@ -626,8 +686,9 @@ def _style_blocks(doc):
 
 
 def _mounted(element):
-    return element.has_ancestor(lambda node: "visual-host" in node.classes()
-                                or node.get("data-composition-src") is not None)
+    return element.has_ancestor(
+        lambda node: "visual-host" in node.classes() or node.get("data-composition-src") is not None
+    )
 
 
 def style_blocks_name_id(doc, element_id):
@@ -644,7 +705,10 @@ def copy_style_block_id_rules(doc, old, new):
 
 
 def ensure_tombstone_rule(doc):
-    existing = next((element for element in doc.style_elements() if element.get(DELETED_STYLE_ATTR) is not None), None)
+    existing = next(
+        (element for element in doc.style_elements() if element.get(DELETED_STYLE_ATTR) is not None),
+        None,
+    )
     if existing is not None:
         if existing.text != DELETED_CSS_RULE:
             doc.set_text(existing, DELETED_CSS_RULE)
@@ -655,9 +719,13 @@ def ensure_tombstone_rule(doc):
 
 
 def linked_sheet_path(href):
-    """A linked sheet's path relative to index.html and whether it is one of the project's own (under styles/)."""
     bare = re.split(r"[?#]", href)[0]
-    if bare == "" or re.match(r"[a-z][a-z0-9+.-]*:", bare, re.I) or bare.startswith("/") or not bare.endswith(".css"):
+    if (
+        bare == ""
+        or re.match(r"[a-z][a-z0-9+.-]*:", bare, re.IGNORECASE)
+        or bare.startswith("/")
+        or not bare.endswith(".css")
+    ):
         return None
     parts = []
     for part in bare.split("/"):
@@ -669,7 +737,6 @@ def linked_sheet_path(href):
 
 
 def linked_sheets(doc):
-    """Each style sheet index.html links, once, in document order: (path, writable)."""
     sheets = []
     for link in doc.elements():
         if link.tag != "link" or link.get("href") is None:

@@ -1,42 +1,30 @@
-"""Offline checks for speaker zoom, filter and motion effect hosts in index.html.
-
-A speaker zoom, filter or motion is an empty visual host the editor lists and edits and
-the service's engine replays; the aip-composition skill owns the contract. These checks
-mirror what the service accepts, so a host that passes here is one the editor shows. A
-motion host also names a definition, an inline <script data-aip-motion> whose frame
-function the engine calls every frame; when Node is available, `sample` runs each one
-the way the service's commit check does and reports what the engine would not draw.
-"""
-
-from decimal import Decimal
 import json
 import math
 import re
 import shutil
 import subprocess
+from decimal import ROUND_HALF_UP, Decimal
 
 ENGINE = "public/vendor/speaker-effects.js"
 TRACKS = {"zoom": "20", "filter": "21"}
 MAX_SCALE = 3.0
 MAX_RAMP = 10.0
 ANCHOR_TOLERANCE = 0.02
-# A host the service hid after a cut removed its span: it plays
-# nothing, so its anchor and window no longer describe the cut.
-HIDDEN_HOST_STYLE = re.compile(r"(?:^|;)\s*display\s*:\s*none\s*(?=;|$)", re.I)
+HIDDEN_HOST_STYLE = re.compile(r"(?:^|;)\s*display\s*:\s*none\s*(?=;|$)", re.IGNORECASE)
 
 MOTION_NAME = re.compile(r"^[a-z0-9-]{1,40}$")
 PARAM_NAME = re.compile(r"^[a-z][a-zA-Z0-9]{0,15}$")
 MOTION_TRACK = re.compile(r"^\s*\d{1,4}\s*$")
 MIN_MOTION_TRACK, MAX_MOTION_TRACK = 900, 907
 MAX_PARAMS, MAX_PARAMS_CHARS, MAX_PARAM_MAGNITUDE = 8, 400, 1_000_000
-# The sources a definition could read once and keep; read on code with strings and
-# comments blanked, as the service reads it.
 MOTION_NONDETERMINISTIC = re.compile(
     r"\bMath\s*\.\s*random\b|\bDate\b|\bperformance\b|\bcrypto\b|\bIntl\b|\bWeakRef\b|\bFinalizationRegistry\b|"
     r"\bsetTimeout\b|\bsetInterval\b|\brequestAnimationFrame\b"
-    r"|\brequestAnimationFrame\b")
+    r"|\brequestAnimationFrame\b"
+)
 _JS_STRING_OR_COMMENT = re.compile(
-    r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|/\*.*?\*/|//[^\n]*", re.S)
+    r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|/\*.*?\*/|//[^\n]*", re.DOTALL
+)
 
 _FUNCTION = (
     r"(?:(?:grayscale|sepia|saturate|contrast|brightness|invert)\(\d{1,3}(?:\.\d{1,4})?%?\)"
@@ -59,11 +47,14 @@ def _number(value, default=None):
 
 
 def _lane_file(attrs):
-    """A speaker clip's file as a whole path, without a query or a leading ``./`` or ``/``."""
     path = re.split(r"[?#]", str(attrs.get("src") or "").strip(), maxsplit=1)[0]
     while path.startswith("./"):
         path = path[2:]
     return path.lstrip("/")
+
+
+def _milliseconds(exact):
+    return exact.quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
 
 
 def _source_at(clips, start):
@@ -73,19 +64,24 @@ def _source_at(clips, start):
     to a path. The service's commit check is the authority for those anchors."""
     if len({_lane_file(attrs) for attrs in clips}) > 1:
         return None
+    exact_start = Decimal(repr(start))
+    at = _milliseconds(exact_start)
     for attrs in clips:
         clip_start = _number(attrs.get("data-start"))
         clip_duration = _number(attrs.get("data-duration"))
         media_start = _number(attrs.get("data-media-start"), 0.0)
         if None in (clip_start, clip_duration, media_start):
             continue
-        if clip_start <= start < clip_start + clip_duration:
-            return media_start + (start - clip_start)
+        clip_start = Decimal(repr(clip_start))
+        clip_end = clip_start + Decimal(repr(clip_duration))
+        # Bounds meet on the millisecond grid the editing-script sync writes, so a join
+        # spelled as a float sum (0.7999999999999999) or on the grid (0.8) picks one clip.
+        if _milliseconds(clip_start) <= at < _milliseconds(clip_end):
+            return float(Decimal(repr(media_start)) + (exact_start - clip_start))
     return None
 
 
 def motion_params(raw):
-    """A motion host's parameter values, or None when the service would reject them."""
     if raw is None or str(raw).strip() == "":
         return {}
     if len(raw) > MAX_PARAMS_CHARS:
@@ -98,17 +94,25 @@ def motion_params(raw):
         return None
     for name, number in value.items():
         is_number = isinstance(number, (int, float)) and not isinstance(number, bool)
-        if not PARAM_NAME.fullmatch(name) or not is_number or not math.isfinite(number) or abs(number) > MAX_PARAM_MAGNITUDE:
+        if (
+            not PARAM_NAME.fullmatch(name)
+            or not is_number
+            or not math.isfinite(number)
+            or abs(number) > MAX_PARAM_MAGNITUDE
+        ):
             return None
     return value
 
 
 def _motion_host_ok(attrs):
     track = attrs.get("data-track-index")
-    return (MOTION_NAME.fullmatch((attrs.get("data-effect-motion") or "").strip()) is not None
-            and motion_params(attrs.get("data-effect-params")) is not None
-            and track is not None and MOTION_TRACK.match(track) is not None
-            and MIN_MOTION_TRACK <= int(track) <= MAX_MOTION_TRACK)
+    return (
+        MOTION_NAME.fullmatch((attrs.get("data-effect-motion") or "").strip()) is not None
+        and motion_params(attrs.get("data-effect-params")) is not None
+        and track is not None
+        and MOTION_TRACK.match(track) is not None
+        and MIN_MOTION_TRACK <= int(track) <= MAX_MOTION_TRACK
+    )
 
 
 def _value_codes(kind, attrs, duration):
@@ -135,14 +139,15 @@ def _value_codes(kind, attrs, duration):
 
 
 def _lane(kind, attrs):
-    """The lane two effects may not overlap in: a zoom or filter's kind, a motion's track."""
     return f"motion:{(attrs.get('data-track-index') or '').strip()}" if kind == "motion" else kind
 
 
 def _host_codes(attrs, clips):
     kind = attrs.get("data-aip-effect")
-    if kind not in (*TRACKS, "motion") or "visual-host" not in (attrs.get("class") or "").split() or not attrs.get(
-        "data-composition-id"
+    if (
+        kind not in (*TRACKS, "motion")
+        or "visual-host" not in (attrs.get("class") or "").split()
+        or not attrs.get("data-composition-id")
     ):
         return ["invalid_speaker_effect"], None
     codes = []
@@ -157,7 +162,7 @@ def _host_codes(attrs, clips):
     start = _number(attrs.get("data-start"))
     duration = _number(attrs.get("data-duration"))
     if start is None or duration is None or duration <= 0:
-        return codes, None  # the timing check reports the attribute itself
+        return codes, None
     codes.extend(_value_codes(kind, attrs, duration))
     anchor = _number(attrs.get("data-src-anchor"))
     hidden = HIDDEN_HOST_STYLE.search(attrs.get("style") or "") is not None
@@ -167,44 +172,50 @@ def _host_codes(attrs, clips):
         codes.append("speaker_effect_anchor_mismatch")
     if hidden:
         return codes, None
-    # Sum the decimals the attributes wrote, not their floats: a cut that moves a host can leave
-    # a start and duration whose float sum runs past the next host's start, which they only touch.
     exact_start = Decimal(repr(start))
-    return codes, (_lane(kind, attrs), exact_start, exact_start + Decimal(repr(duration)))
+    return codes, (
+        _lane(kind, attrs),
+        exact_start,
+        exact_start + Decimal(repr(duration)),
+    )
 
 
 def _anchor_mismatch(attrs, clips):
-    """``(expected, found)`` source seconds when the host's anchor is not the source second at its start."""
     start = _number(attrs.get("data-start"))
     anchor = _number(attrs.get("data-src-anchor"))
     if start is None or anchor is None:
         return None
     expected = _source_at(clips, start)
-    if expected is None or abs(anchor - expected) <= ANCHOR_TOLERANCE:
+    if expected is None:
+        return None
+    gap = abs(Decimal(repr(anchor)) - Decimal(repr(expected)))
+    if gap <= Decimal(repr(ANCHOR_TOLERANCE)):
         return None
     return expected, anchor
 
 
 def anchor_mismatches(elements):
-    """One ``{"id", "expected", "found"}`` per effect host whose ``data-src-anchor`` is not the
-    source second at its ``data-start``, in document order."""
     top = [(tag, attrs) for tag, attrs, depth in elements if depth == 0]
     clips = [attrs for tag, attrs in top if tag == "video" and attrs.get("data-track-index") == "0"]
     found = []
-    for tag, attrs in top:
+    for _tag, attrs in top:
         if attrs.get("data-aip-effect") is None or "speaker_effect_anchor_mismatch" not in _host_codes(attrs, clips)[0]:
             continue
         expected, anchor = _anchor_mismatch(attrs, clips)
-        found.append({"id": attrs.get("data-composition-id"), "expected": round(expected, 3),
-                      "found": round(anchor, 3)})
+        found.append(
+            {
+                "id": attrs.get("data-composition-id"),
+                "expected": round(expected, 3),
+                "found": round(anchor, 3),
+            }
+        )
     return found
 
 
 def _definition_codes(scripts):
-    """Codes for the index's motion definitions, and the names they define."""
     codes, names, seen = [], set(), set()
-    for name, text in scripts:
-        name = (name or "").strip()
+    for raw_name, text in scripts:
+        name = (raw_name or "").strip()
         if not MOTION_NAME.match(name) or name in seen:
             codes.append("motion_definition_invalid")
             continue
@@ -217,9 +228,6 @@ def _definition_codes(scripts):
 
 
 def check(elements, motion_scripts=()):
-    """Error codes for the effect hosts among ``index.html``'s ``(tag, attrs, depth)``
-    elements and its ``(name, text)`` motion definitions, in the order found; empty when
-    there are none or all are valid."""
     top = [(tag, attrs) for tag, attrs, depth in elements if depth == 0]
     clips = [attrs for tag, attrs in top if tag == "video" and attrs.get("data-track-index") == "0"]
     codes, windows = [], {}
@@ -233,7 +241,7 @@ def check(elements, motion_scripts=()):
         spans.sort()
         if any(later[0] < earlier[1] for earlier, later in zip(spans, spans[1:])):
             codes.append("motion_track_overlap" if lane.startswith("motion:") else "speaker_effect_overlap")
-    definition_codes, defined, named = _definition_codes(motion_scripts)
+    definition_codes, _defined, named = _definition_codes(motion_scripts)
     codes.extend(definition_codes)
     for attrs in hosts:
         name = (attrs.get("data-effect-motion") or "").strip()
@@ -245,10 +253,6 @@ def check(elements, motion_scripts=()):
     return list(dict.fromkeys(codes))
 
 
-# Runs the index's definition scripts in document order in a Node vm context where
-# randomness and time throw, samples each motion host at 34 instants across its window in
-# that context twice and in a second one once, and reports what the service's commit check
-# would refuse. The service repeats this in its own contained preflight step.
 _SAMPLER = r"""
 const vm = require("vm");
 const input = JSON.parse(require("fs").readFileSync(0, "utf8"));
@@ -474,25 +478,35 @@ process.stdout.write(JSON.stringify(codes));
 
 
 def sample(elements, motion_scripts=()):
-    """Error codes from running each valid motion host's definition, or [] when there are
-    none, when Node is absent, or when the static checks already refuse the index."""
     node = shutil.which("node")
     scripts = [{"name": (name or "").strip(), "source": text} for name, text in motion_scripts]
     named = {script["name"] for script in scripts}
     hosts = []
-    for tag, attrs, depth in elements:
+    for _tag, attrs, depth in elements:
         if depth or attrs.get("data-aip-effect") != "motion" or not _motion_host_ok(attrs):
             continue
         duration = _number(attrs.get("data-duration"))
         name = attrs["data-effect-motion"].strip()
         if duration and duration > 0 and name in named:
-            hosts.append({"id": attrs.get("data-composition-id") or "", "name": name, "duration": duration,
-                          "params": motion_params(attrs.get("data-effect-params"))})
+            hosts.append(
+                {
+                    "id": attrs.get("data-composition-id") or "",
+                    "name": name,
+                    "duration": duration,
+                    "params": motion_params(attrs.get("data-effect-params")),
+                }
+            )
     if node is None or not hosts:
         return []
     try:
-        done = subprocess.run([node, "-e", _SAMPLER], input=json.dumps({"hosts": hosts, "scripts": scripts}),
-                              capture_output=True, text=True, timeout=30, check=False)
+        done = subprocess.run(
+            [node, "-e", _SAMPLER],
+            input=json.dumps({"hosts": hosts, "scripts": scripts}),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
         found = json.loads(done.stdout) if done.returncode == 0 else []
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return []

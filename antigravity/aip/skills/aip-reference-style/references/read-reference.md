@@ -13,8 +13,6 @@ Unless the folder already holds `reference-index.json`, run [reference_frames.py
 
 A long reference is analyzed in windows: its opening and windows spread evenly over the rest, up to the script's budget, so the sample keeps the reference's own mix of quiet and busy stretches. `partial` and `analyzed` in the index say when that happened, and `cuts_per_minute` gives the cutting rate over the whole reference beside the rate in the windows; read proportions from the windows against those rates.
 
-After its JSON line the script prints each beat's seconds and how it opens, the transition kinds, the cut rates and the sheets: work from those lines, and open the index only for a field they leave out.
-
 Read every contact sheet first, then every transition page, then the strips and keyframes of the beats that carry a distinct treatment; of a reference of stills, read every still. These stills are input analysis: they are never staged, uploaded, or drawn into the edit.
 
 ## The caption kit

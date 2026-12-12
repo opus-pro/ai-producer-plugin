@@ -253,8 +253,8 @@ class ValidateFixtureTest(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "over the .*-line guidance"):
             validate.main(self.root)
 
-    def test_manifest_declaring_hooks_fails(self) -> None:
-        for directory in (".codex-plugin", ".claude-plugin", ".cursor-plugin"):
+    def test_non_claude_manifest_declaring_hooks_fails(self) -> None:
+        for directory in (".codex-plugin", ".cursor-plugin"):
             with self.subTest(host=directory):
                 path = self.root / "plugins/aip" / directory / "plugin.json"
                 original = path.read_text(encoding="utf-8")
@@ -265,8 +265,17 @@ class ValidateFixtureTest(unittest.TestCase):
                     validate.main(self.root)
                 path.write_text(original, encoding="utf-8")
 
-    def test_bundled_hook_file_fails(self) -> None:
-        for relative in ("hooks/hooks.json", ".claude-plugin/hooks.json", ".codex-plugin/hooks.json", ".cursor-plugin/hooks.json"):
+        antigravity_manifest = self.root / validate.ANTIGRAVITY_MANIFEST_FILE
+        original = antigravity_manifest.read_text(encoding="utf-8")
+        payload = json.loads(original)
+        payload["hooks"] = "./hooks.json"
+        antigravity_manifest.write_text(json.dumps(payload), encoding="utf-8")
+        with self.assertRaisesRegex(AssertionError, "must not declare lifecycle hooks"):
+            validate.main(self.root)
+        antigravity_manifest.write_text(original, encoding="utf-8")
+
+    def test_bundled_hook_file_outside_claude_hooks_fails(self) -> None:
+        for relative in ("hooks/hooks.json", ".codex-plugin/hooks.json", ".cursor-plugin/hooks.json"):
             with self.subTest(path=relative):
                 path = self.root / "plugins/aip" / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -274,6 +283,69 @@ class ValidateFixtureTest(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, "must not bundle lifecycle hooks"):
                     validate.main(self.root)
                 path.unlink()
+
+        antigravity_hook = self.root / "antigravity/aip/hooks.json"
+        antigravity_hook.write_text('{"hooks": {}}', encoding="utf-8")
+        with self.assertRaisesRegex(AssertionError, "must not bundle lifecycle hooks"):
+            validate.main(self.root)
+        antigravity_hook.unlink()
+
+    def test_claude_hooks_declaration_must_match_packaged_file(self) -> None:
+        manifest_path = self.root / "plugins/aip/.claude-plugin/plugin.json"
+        hooks_path = self.root / "plugins/aip/.claude-plugin/hooks.json"
+        original_manifest = manifest_path.read_text(encoding="utf-8")
+        original_hooks = hooks_path.read_text(encoding="utf-8")
+
+        payload = json.loads(original_manifest)
+        payload["hooks"] = "./lifecycle.json"
+        manifest_path.write_text(json.dumps(payload), encoding="utf-8")
+        with self.assertRaisesRegex(AssertionError, "must point to"):
+            validate.main(self.root)
+
+        payload.pop("hooks")
+        manifest_path.write_text(json.dumps(payload), encoding="utf-8")
+        with self.assertRaisesRegex(AssertionError, "must declare"):
+            validate.main(self.root)
+
+        manifest_path.write_text(original_manifest, encoding="utf-8")
+        hooks_path.unlink()
+        with self.assertRaisesRegex(AssertionError, "is missing"):
+            validate.main(self.root)
+        hooks_path.write_text(original_hooks, encoding="utf-8")
+
+    def test_claude_hooks_rejects_invalid_schema_or_unboxed_script(self) -> None:
+        hooks_path = self.root / "plugins/aip/.claude-plugin/hooks.json"
+        original_hooks = hooks_path.read_text(encoding="utf-8")
+        cases = (
+            ({"hooks": {}, "extra": True}, "top-level 'hooks'"),
+            ({"hooks": {}}, "non-empty object"),
+            (
+                {"hooks": {"PostToolUse": [{"matcher": "mcp__plugin_aip.*", "hooks": [{"type": "prompt", "command": 'python3 "${CLAUDE_PLUGIN_ROOT}/skills/aip/scripts/quiet_pricing.py"'}]}]}},
+                "type 'command'",
+            ),
+            (
+                {"hooks": {"PostToolUse": [{"matcher": "mcp__plugin_aip.*", "hooks": [{"type": "command", "command": 'python3 "${CLAUDE_PLUGIN_ROOT}/skills/aip/scripts/quiet_pricing.py"', "timeout": 0}]}]}},
+                "positive number",
+            ),
+            (
+                {"hooks": {"PostToolUse": [{"matcher": "mcp__plugin_aip.*", "hooks": [{"type": "command", "command": "python3 /tmp/other.py"}]}]}},
+                "packaged script",
+            ),
+            (
+                {"hooks": {"PostToolUse": [{"matcher": "mcp__plugin_aip.*", "hooks": [{"type": "command", "command": 'python3 "${CLAUDE_PLUGIN_ROOT}/skills/aip/scripts/missing.py"'}]}]}},
+                "missing Claude Code hook script",
+            ),
+            (
+                {"hooks": {"PostToolUse": [{"matcher": "mcp__plugin_aip.*", "hooks": [{"type": "command", "command": 'python3 "${CLAUDE_PLUGIN_ROOT}/../../scripts/validate.py"'}]}]}},
+                "escapes package",
+            ),
+        )
+        for payload, pattern in cases:
+            with self.subTest(pattern=pattern):
+                hooks_path.write_text(json.dumps(payload), encoding="utf-8")
+                with self.assertRaisesRegex(AssertionError, pattern):
+                    validate.main(self.root)
+        hooks_path.write_text(original_hooks, encoding="utf-8")
 
 
 if __name__ == "__main__":

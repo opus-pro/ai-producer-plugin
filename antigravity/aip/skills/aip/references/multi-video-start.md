@@ -2,7 +2,7 @@
 
 Read this when `start_transcribe_project` lists a `video_refs` argument and the user gives you more than one video for one edit. When the tool lists no `video_refs`, the service cannot start from several videos yet: start from one video as the [AI Producer skill](../SKILL.md) says, and tell the user which one you started with.
 
-Several videos the user gives for one edit make one project: interviews to cut together, takes of the same talk, or a set of clips of equal weight. Start a separate project for each only when the user asks for separate videos.
+Several videos the user gives for one edit make one project: interviews to cut together, takes of the same talk, or a set of clips of equal weight. Start a separate project for each only when the user asks for separate videos. One project holds at most 5 GB of videos and files together, so add up the files' sizes as soon as you know them: before you upload them, or, when the user picked them in an upload card that uploaded them already, before you start. When they come to more, tell the user what they come to and ask how to split them across projects before you upload or start any.
 
 ## Order
 
@@ -41,3 +41,5 @@ The service checks every video by the rules one video meets, including the lengt
 A refusal about one video names it: its position (`source_position`) and `filename` lead the error, and the rest of the refusal is the one that video would get alone. Nothing was started, claimed or held, so there is no project to clean up.
 
 Tell the user which video was refused and why, in one sentence each. Then fix what the refusal names, for example by uploading that file again, and send the whole start again with every video. Leave a video out only when the user agrees, and never start from part of the set without saying so.
+
+A refusal for the whole set, `project_bytes_over_budget`, names no video: together the videos come to more than one project holds. Tell the user what they come to, as its `error` says, and offer to split them across projects or to send smaller files. Start a project from part of the set only once the user has said which videos go into it, and start the rest the same way, as their own project.
