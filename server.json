@@ -1,0 +1,27 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.opus-pro/ai-producer",
+  "title": "AI Producer",
+  "description": "Edit videos with OpusClip AI Producer. Cut footage, add captions and motion graphics, and export.",
+  "version": "0.2.0",
+  "websiteUrl": "https://producer.opus.pro/docs/mcp",
+  "repository": {
+    "url": "https://github.com/opus-pro/ai-producer-plugin",
+    "source": "github"
+  },
+  "icons": [
+    {
+      "src": "https://raw.githubusercontent.com/opus-pro/ai-producer-plugin/v1.2.19/plugins/aip/assets/icon.png",
+      "mimeType": "image/png",
+      "sizes": [
+        "1045x1045"
+      ]
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://producer.opus.pro/api/mcp"
+    }
+  ]
+}
