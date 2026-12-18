@@ -8,6 +8,8 @@ import math
 import re
 
 RAW_AUDIO = {"public/source.mp3", "public/source.enhanced.mp3"}
+# An enhanced copy that replaced the first one, at a path of its own: `<stem>.enhanced.v2.mp3`, then v3 and on.
+ENHANCED_VERSION = re.compile(r"(\.enhanced)\.v[1-9][0-9]*(?=\.mp3$)")
 # A source video's proxy is `<stem>.mp4` and its full-res file of record `<stem>_full.mp4`;
 # its recorded voice is `<stem>.mp3`.
 SOURCE_VIDEO_EXTENSION = ".mp4"
@@ -39,6 +41,11 @@ def _source_stem(value):
         return ""
     stem = path[: -len(SOURCE_VIDEO_EXTENSION)]
     return stem.removesuffix(FULL_RES_SUFFIX)
+
+
+def _voice_path(path):
+    """A voice path with an enhanced copy named as the first one, which every voice rule is written for."""
+    return ENHANCED_VERSION.sub(r"\1", path)
 
 
 def _integral_ms(value):
@@ -88,6 +95,7 @@ def _voice_file(path, sources):
     later video's file. None for the spliced voice, which plays each clip's own picture."""
     if SPLICED_VOICE.fullmatch(path):
         return None
+    path = _voice_path(path)
     if path in RAW_AUDIO:
         return sources[0]["id"]
     if not path.endswith(VOICE_EXTENSION):

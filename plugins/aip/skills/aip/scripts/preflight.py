@@ -26,7 +26,7 @@ from editing_script_sync import (
     sync_workspace,
     validate_workspace,
 )
-from sync_sources import _source_path
+from sync_sources import _source_path, _voice_path
 
 CSS_URL = re.compile(r"url\(\s*(['\"]?)(.*?)\1\s*\)", re.IGNORECASE)
 
@@ -158,7 +158,7 @@ def unmanaged_speaker_audio(elements):
             or src.startswith(("#", "data:"))
             or parts.scheme
             or parts.netloc
-            or path in RAW_AUDIO
+            or _voice_path(path) in RAW_AUDIO
             or source_files.LATER_VOICE.match(path)
             or MIX_AUDIO.fullmatch(path)
         ):
