@@ -51,6 +51,7 @@ from sync_sources import (
     _sources,
     _video_file,
     _voice_file,
+    _voice_path,
 )
 
 EDITING_SCRIPT = "compositions/editing-script.json"
@@ -240,7 +241,7 @@ def _read_speaker_lane(elements, tag, video_path, sources):
         if sources is None:
             mixed = tag == "audio" and bool(VOICE_MIX.fullmatch(path))
             _require(
-                mixed or (path == video_path if tag == "video" else path in RAW_AUDIO),
+                mixed or (path == video_path if tag == "video" else _voice_path(path) in RAW_AUDIO),
                 "editing_script_unsupported_source",
             )
             if tag == "audio":
@@ -423,7 +424,7 @@ def _validate_captions_track(track, files, word_media):
                 )
                 if word.get("sourceUri"):
                     _require(
-                        _local_path(word["sourceUri"]) in word_media,
+                        _voice_path(_local_path(word["sourceUri"])) in word_media,
                         "editing_script_unsupported_source",
                     )
                 if files is not None:

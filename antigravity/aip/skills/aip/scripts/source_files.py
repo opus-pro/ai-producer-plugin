@@ -2,7 +2,14 @@ import json
 import re
 
 from editing_script_sync import EDITING_SCRIPT
-from sync_sources import RAW_AUDIO, _source_path, _source_stem, _sources
+from sync_sources import (
+    ENHANCED_VOICE_SUFFIX,
+    RAW_AUDIO,
+    _source_path,
+    _source_stem,
+    _sources,
+    _voice_path,
+)
 
 INDEX = "index.html"
 SOURCES_HEADER_RULE = "multi_source_sources_header"
@@ -137,11 +144,14 @@ def _issue(path, rule, code, message, hint, **where):
 
 
 def _voice_source_id(src, header):
-    path = _source_path(src)
+    path = _voice_path(_source_path(src))
     if path in RAW_AUDIO:
         return str(header[0]["id"])
     match = LATER_VOICE.match(path)
-    return None if match is None else source_id_of_media_path(f"public/sources/{match.group(1)}.mp4", header)
+    if match is None:
+        return None
+    stem = match.group(1).removesuffix(ENHANCED_VOICE_SUFFIX)
+    return source_id_of_media_path(f"public/sources/{stem}.mp4", header)
 
 
 def _clip_issues(elements, header):
