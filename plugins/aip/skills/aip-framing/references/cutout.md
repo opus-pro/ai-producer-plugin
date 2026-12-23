@@ -35,3 +35,11 @@ Name the cutout's window in the `frame_speaker` call with `matte: true`, the can
 ## How it is built
 
 - A `cutout` beat is a full-cover moment: its composition paints an opaque ground over the root speaker, hosts the payload in the headroom, and embeds two `data-pip-src` videos of the same window inside one wrapper on its own child timeline: `public/source.mp4` beneath with `data-media-start` at the source seconds of the beat's start, and `public/speaker_<slug>.webm` above with `data-media-start="0"`; both carry the host's `data-start` and `data-duration` and no `src`, as the [composition contract](../../aip-composition/SKILL.md) writes a PIP. The wrapper's sink, the card's clip edge, and the payload's floor are the result's `cutout.sink_px`, `cutout.card_clip_top_px`, and `cutout.content_bottom_px`, pasted as returned. Stage the webm's `files` entry from the `frame_speaker` result in the commit's `expected_files`, and reference the file in the same batch as the composition, since the hand-back check does not follow `data-pip-src`.
+
+## Words or graphics behind the speaker
+
+When a caption or a graphic sits behind the speaker, the head in front of it, mount those moments as usual and lay the speaker over them with [speaker_front.py](../../aip/scripts/speaker_front.py). It adds one moment holding only the cutout, at the root speaker's box and following its zooms, above the moments you name, and leaves each caption moment its own host the user can still retype. Ask `frame_speaker` for the window with `matte: true` first, as for a cutout, then name the same window and every moment that plays in it:
+
+`python3 <loaded-aip-skill>/scripts/speaker_front.py --root render-engine --slug open --start 0 --end 3.36 --behind captions-01,captions-02`
+
+Stage the webm its result lists in `stage_files` in the same commit as the composition. It refuses a window that crosses a cut or where the speaker is off camera; only there keep the words clear of the head instead.

@@ -7,6 +7,8 @@ REBAKE = "editing_script_mounted_captions_require_rebake"
 CAPTION_NAME = re.compile(r"(?:^|[-_/])captions?(?:[-_/.]|$)", re.IGNORECASE)
 HOST_TOLERANCE_MS = Decimal(10)
 SAME_TIME_MS = Decimal(1)
+# One frame at 24 fps, the longest frame of a common rate: a caption this far off its word still reads as in sync.
+RETRIM_LIMIT_MS = Decimal(42)
 
 
 class CaptionRebakeError(ValueError):
@@ -120,7 +122,13 @@ def carried_window(element, old_spans, new_spans, old_words, new_words):
         return None
     if source_start + duration > new["srcEnd"] + HOST_TOLERANCE_MS and end <= old["timelineOut"] + HOST_TOLERANCE_MS:
         duration = new["srcEnd"] - source_start
-    return new_start, duration
+    # A restored word or a second phrase moved under the hold would otherwise inherit an unrelated edited cue.
+    members = {
+        ident
+        for ident, (left, right) in new_words.items()
+        if left < new_start + duration and right > new_start and right > left
+    }
+    return (new_start, duration) if members == {word["id"] for word in shown} else None
 
 
 def _times(spans):
@@ -144,28 +152,169 @@ def carry_captions(html, elements, old_spans, new_spans, old_captions, new_capti
         if moved_words:
             raise CaptionRebakeError
         return html, []
+    old_words, new_words = visible_word_times(old_captions, new_captions)
     markup = Document(html)
-    old_words = [word for word in _words(old_captions) if word["timelineOut"] > word["timelineIn"]]
-    new_words = {word["id"]: (word["timelineIn"], word["timelineOut"]) for word in _words(new_captions)}
-    touched, moved = [], []
-    for host in markup.elements():
-        if not names_captions(host) or _deleted(host):
-            continue
-        name = host.get("data-composition-id") or host.get("data-composition-src")
-        placed = carried_window(host, old_spans, new_spans, old_words, new_words)
-        if placed is None:
-            touched.append(name)
-            continue
-        changed = False
-        for attribute, value in zip(("data-start", "data-duration"), placed):
-            written = sec_attr(float(value) / 1000)
-            if abs(_ms(host, attribute) - Decimal(written) * 1000) > SAME_TIME_MS:
-                host.set(attribute, written)
-                changed = True
-        if changed:
-            moved.append(name)
+    hosts = _caption_hosts(markup)
+    windows = [carried_window(host, old_spans, new_spans, old_words, new_words) for host in hosts]
+    moved = _write_windows(hosts, windows, SAME_TIME_MS)
+    touched = [_host_name(host) for host, window in zip(hosts, windows) if window is None]
     if touched and moved_words:
         raise CaptionRebakeError(touched)
+    return (markup.serialize() if moved else html), moved
+
+
+def visible_word_times(old_captions, new_captions):
+    def visible(track):
+        return [
+            word
+            for section in track["items"]
+            for segment in section["segments"]
+            if segment.get("state") is None
+            for word in segment["words"]
+            if word.get("state") is None and not word.get("hidden") and word["timelineOut"] > word["timelineIn"]
+        ]
+
+    return visible(old_captions), {w["id"]: (w["timelineIn"], w["timelineOut"]) for w in visible(new_captions)}
+
+
+def _word_times(old_captions, new_captions):
+    old_words = [word for word in _words(old_captions) if word["timelineOut"] > word["timelineIn"]]
+    return old_words, {word["id"]: (word["timelineIn"], word["timelineOut"]) for word in _words(new_captions)}
+
+
+def _caption_hosts(markup):
+    return [host for host in markup.elements() if names_captions(host) and not _deleted(host)]
+
+
+def _host_name(host):
+    return host.get("data-composition-id") or host.get("data-composition-src")
+
+
+def _written(milliseconds):
+    """The milliseconds a host holds once `milliseconds` is written to its attribute."""
+    return Decimal(sec_attr(float(milliseconds) / 1000)) * 1000
+
+
+def _write_windows(hosts, windows, tolerance):
+    """Writes each host's window where it differs by more than `tolerance`; the names of the hosts that moved."""
+    moved = []
+    for host, window in zip(hosts, windows):
+        changed = False
+        for attribute, value in zip(("data-start", "data-duration"), window or ()):
+            if abs(_ms(host, attribute) - _written(value)) > tolerance:
+                host.set(attribute, sec_attr(float(value) / 1000))
+                changed = True
+        if changed:
+            moved.append(_host_name(host))
+    return moved
+
+
+def _span_at(spans, time, start="timelineIn", end="timelineOut"):
+    return next((span for span in spans if span[start] <= time < span[end]), None)
+
+
+def _plays_at(spans, second):
+    span = _span_at(spans, second, "srcStart", "srcEnd")
+    return None if span is None else span["timelineIn"] + second - span["srcStart"]
+
+
+class _Moment:
+    """A one-video caption moment: where it is mounted, and where its anchor plays on the new cut.
+
+    Its file shows each word at a fixed offset from the moment's start. `caption_cues.py` starts a new moment at
+    every jump in the source, so that offset is the word's source time less the anchor. Every check measures from
+    it, because a check against the previous cut would let small trims add up."""
+
+    def __init__(self, host, old_spans, new_spans):
+        times = [_ms(host, name) for name in ("data-start", "data-duration", "data-src-anchor")]
+        self.start, self.duration, self.anchor = times
+        self.carried = None not in times and self.duration > 0
+        if not self.carried:
+            return
+        self.end = self.start + self.duration
+        self.mounted, self.plays = _plays_at(old_spans, self.anchor), _plays_at(new_spans, self.anchor)
+        self.carried = None not in (self.mounted, self.plays) and abs(self.mounted - self.start) <= HOST_TOLERANCE_MS
+        if self.carried:
+            self.new_start = _written(self.plays)
+
+    def offsets(self, word):
+        if word["srcStart"] is None:
+            return word["timelineIn"] - self.mounted, word["timelineOut"] - self.mounted
+        return word["srcStart"] - self.anchor, word["srcEnd"] - self.anchor
+
+    def shows(self, word):
+        begins, ends = self.offsets(word)
+        return (begins < self.duration and ends > 0) or (
+            word["timelineIn"] < self.end and word["timelineOut"] > self.start
+        )
+
+    def in_sync(self, word, placed):
+        """Whether the file still shows `word` within the limit of where it is spoken."""
+        before = (word["timelineIn"], word["timelineOut"])
+        if word["srcStart"] is None:
+            return all(new - old == self.plays - self.mounted for old, new in zip(before, placed))
+        begins, ends = self.offsets(word)
+        return abs(placed[0] - self.new_start - begins) <= RETRIM_LIMIT_MS and (
+            placed[1] - placed[0] == before[1] - before[0] or abs(placed[1] - self.new_start - ends) <= RETRIM_LIMIT_MS
+        )
+
+    def keeps(self, word, placed, duration, reach, old_reach):
+        """Whether a window of `duration`, of which `reach` is on the cut, still holds `word` to its end.
+
+        It may end at most the limit before the word does, on the file's clock and the cut's, and leaves the word
+        at least a frame on screen. A window already shorter than that when mounted may not get any shorter."""
+        uncovered = placed[1] - self.new_start - duration
+        if uncovered > max(RETRIM_LIMIT_MS, word["timelineOut"] - self.end):
+            return False
+        begins, ends = self.offsets(word)
+        needed = max(ends - RETRIM_LIMIT_MS, min(ends, begins + RETRIM_LIMIT_MS))
+        return reach >= old_reach or begins >= self.duration or reach >= needed
+
+
+def retrimmed_window(moment, moments, old_spans, new_spans, old_words, new_words):
+    """Where a one-video moment plays after a retrim, or None when it has to be written again."""
+    shown = [(word, new_words[word["id"]]) for word in old_words if moment.shows(word)]
+    if not all(moment.in_sync(word, placed) for word, placed in shown):
+        return None
+    # The window keeps its length, except that it still ends where its footage does and where the next moment starts.
+    # Both are places on the new cut, so undoing a trim never leaves a window shorter than the trim needed.
+    ends = [moment.new_start + moment.duration]
+    ends += [
+        other.new_start for other in moments if other is not moment and other.start >= moment.end - HOST_TOLERANCE_MS
+    ]
+    if shown:
+        last, placed = max(shown, key=lambda pair: pair[0]["timelineOut"])
+        old, new = _span_at(old_spans, last["timelineIn"]), _span_at(new_spans, placed[0])
+        if old is not None and new is not None and moment.end <= old["timelineOut"] + HOST_TOLERANCE_MS:
+            ends.append(new["timelineOut"])
+    duration = _written(min(ends) - moment.new_start)
+    old_reach = min(moment.duration, old_spans[-1]["timelineOut"] - moment.start)
+    reach = min(duration, new_spans[-1]["timelineOut"] - moment.new_start)
+    if duration <= 0 or not all(moment.keeps(word, placed, duration, reach, old_reach) for word, placed in shown):
+        return None
+    return moment.new_start, duration
+
+
+def retrim_captions(html, elements, old_spans, new_spans, old_captions, new_captions):
+    """Keep a one-video project's mounted captions through a trim of about a frame, or refuse the whole layer.
+
+    A cut that moves, drops or restores any word by more than that is a new cut of the speech."""
+    old_words, new_words = _word_times(old_captions, new_captions)
+    for word in _words(old_captions):
+        before, after = (word["timelineIn"], word["timelineOut"]), new_words[word["id"]]
+        if (before[1] > before[0]) != (after[1] > after[0]) or any(
+            abs(new - old) > RETRIM_LIMIT_MS for old, new in zip(before, after)
+        ):
+            raise ValueError(REBAKE)
+    markup = Document(html)
+    hosts = _caption_hosts(markup)
+    moments = [_Moment(host, old_spans, new_spans) for host in hosts]
+    if any(service_captions(attrs) for _, attrs in elements) or not all(moment.carried for moment in moments):
+        raise ValueError(REBAKE)
+    windows = [retrimmed_window(moment, moments, old_spans, new_spans, old_words, new_words) for moment in moments]
+    if None in windows:
+        raise ValueError(REBAKE)
+    moved = _write_windows(hosts, windows, 0)
     return (markup.serialize() if moved else html), moved
 
 

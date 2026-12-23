@@ -628,7 +628,7 @@ def probe_fps(video):
             "-v",
             "error",
             "-select_streams",
-            "v:0",
+            "V:0",  # Uppercase V skips a cover image, which a video can list ahead of its picture.
             "-show_entries",
             "stream=avg_frame_rate",
             "-of",

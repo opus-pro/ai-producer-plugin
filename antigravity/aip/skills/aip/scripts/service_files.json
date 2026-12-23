@@ -1,0 +1,5 @@
+{
+  "present": [
+    "out/audio/*.m4a.sha256"
+  ]
+}

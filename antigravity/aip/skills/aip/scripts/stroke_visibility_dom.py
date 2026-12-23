@@ -73,8 +73,9 @@ _EXECUTABLE_SCRIPT_TYPES = frozenset(
     ]
 )
 _CSS_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
-_CSS_KEYFRAMES = re.compile(r"@keyframes\s+[^{]+\{(?:[^{}]|\{[^{}]*\})*\}", re.IGNORECASE | re.DOTALL)
-_CSS_RULE = re.compile(r"([^{}@]+)\{([^{}]*)\}")
+_CSS_KEYFRAMES = re.compile(r"@keyframes\s[^{]", re.IGNORECASE)
+_CSS_BRACE = re.compile(r"[{}]")
+_CSS_RULE = re.compile(r"(?:^|(?<=[{}@]))([^{}@]+)\{([^{}]*)\}")
 _SIMPLE_PART_RE = re.compile(
     r"^(?P<tag>[A-Za-z][A-Za-z0-9_-]*|\*)?"
     r"(?P<rest>(?:[.#][A-Za-z_-][\w-]*|\[[^\]]+\])*)$"
@@ -338,10 +339,36 @@ def compile_selector(selector: str) -> tuple[CompiledBranch, ...] | None:
     return tuple(branches) if branches else None
 
 
+def _keyframes_end(css: str, body: int) -> int:
+    """The offset behind the `}` closing the @keyframes body that starts at `body`, or -1 without one. Its frames nest
+    no further block."""
+    in_frame = False
+    for brace in _CSS_BRACE.finditer(css, body):
+        opens = brace.group(0) == "{"
+        if opens and in_frame:
+            return -1
+        if not opens and not in_frame:
+            return brace.end()
+        in_frame = opens
+    return -1
+
+
+def without_keyframes(css: str) -> str:
+    parts: list[str] = []
+    kept, rule = 0, _CSS_KEYFRAMES.search(css)
+    while rule and (opened := css.find("{", rule.end())) >= 0:
+        end = _keyframes_end(css, opened + 1)
+        if end >= 0:
+            parts.append(css[kept : rule.start()])
+            kept = end
+        rule = _CSS_KEYFRAMES.search(css, max(end, opened + 1))
+    return "".join([*parts, css[kept:]])
+
+
 def css_rules(styles: list[str]) -> list[CompiledRule]:
     rules: list[CompiledRule] = []
     for style in styles:
-        cleaned = _CSS_KEYFRAMES.sub("", _CSS_COMMENT.sub("", style))
+        cleaned = without_keyframes(_CSS_COMMENT.sub("", style))
         for raw_sel, raw_decls in _CSS_RULE.findall(cleaned):
             parsed = parse_decls(raw_decls)
             if not parsed:

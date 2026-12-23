@@ -30,7 +30,7 @@ _DEFAULT_DURATION = "0.5"
 _POSITION_ARG = {"fromTo": 3, "from": 2, "to": 2, "set": 2}
 
 _CSS_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
-_CSS_RULE = re.compile(r"([^{}]+)\{([^{}]*)\}")
+_CSS_RULE = re.compile(r"(?:^|(?<=[{}]))([^{}]+)\{([^{}]*)\}")
 _CSS_VAR = re.compile(r"var\(\s*(--[\w-]+)\s*(?:,([^()]*))?\)")
 _COMPOUND = re.compile(r"([#.]?)([\w-]+)|\[([\w-]+)(?:\s*=\s*['\"]?([^'\"\]]*)['\"]?)?\]")
 _HEX = re.compile(r"#([0-9a-f]+)\b")

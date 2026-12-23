@@ -13,6 +13,7 @@ from urllib.parse import unquote, urlsplit
 import full_cover_ground
 import plan_check
 import plan_receipt
+import raw_css_text
 import root_boxes
 import source_files
 import speaker_clip_styles
@@ -107,10 +108,11 @@ EXECUTABLE_SCRIPT_TYPES = {
 
 MIX_AUDIO = re.compile(r"out/audio/(?:voice-)?[0-9a-f]+\.m4a|out/final_audio\.m4a")
 UNMANAGED_SPEAKER_AUDIO = (
-    "The speaker <audio src> plays {!r}, a file the delivery mix does not own. The speaker's sound is the "
-    "delivery mix: finishing points this src at a mix of the project's recorded voice, so a custom audio "
-    "file here is replaced without notice and never heard in the export. Keep it on the recorded voice "
-    "(public/source.mp3, public/source.enhanced.mp3, or public/sources/<id>.mp3 for a later video)."
+    "The speaker <audio src> plays {!r}, a file the delivery mix does not own: finishing points this src at a mix "
+    "of the recorded voice, so a custom file here is replaced without notice. Keep it on public/source.mp3, "
+    "public/source.enhanced.mp3, or public/sources/<id>.mp3 for a later video. For a changed voice the user asked "
+    "for, save the file under public/audio/derived/ and mount it in compositions/editing-script.json: mute the "
+    'span with muteRanges on the t-av track, and add a type "audio" track with "ownLevel": true, "ducks": false.'
 )
 
 
@@ -322,11 +324,11 @@ def _check_html_document(state, path, source):
     for style in doc.styles:
         for match in CSS_URL.finditer(style):
             _check_reference(state, match[2], path, "css-url")
+    findings = raw_css_text.check_html(source)
     if path.relative_to(root).parts[:1] == ("compositions",):
-        for finding in stroke_visibility.check_html(source) + full_cover_ground.check_html(source):
-            code = finding["code"]
-            detail = {k: v for k, v in finding.items() if k != "code"}
-            _add_issue(root, errors, code, path, **detail)
+        findings += stroke_visibility.check_html(source) + full_cover_ground.check_html(source)
+    for finding in findings:
+        _add_issue(root, errors, finding["code"], path, **{k: v for k, v in finding.items() if k != "code"})
     return doc
 
 

@@ -66,8 +66,10 @@ def _words(document, spans, cut_rules_version):
     for number, section in enumerate(captions["items"]):
         for segment in section["segments"]:
             for word in segment["words"]:
+                # A hidden word still plays, but the user took it off screen: a cue never brings it back.
                 if (
                     word.get("state") is not None
+                    or word.get("hidden") is True
                     or word["timelineOut"] <= word["timelineIn"]
                     or (skip_fills and _is_fill(word))
                 ):
