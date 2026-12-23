@@ -10,7 +10,7 @@ Python 3.9 or newer is sufficient for the offline checks:
 python3 scripts/test.py
 ```
 
-The suite validates host identities, marketplace entries, MCP version headers, skill structure, package-relative Markdown links, Claude Code hooks in `.claude-plugin/hooks.json` (and the absence of lifecycle hooks for Codex, Cursor, and Antigravity), and the release rules. No authentication or hosted processing is performed.
+The suite validates host identities, marketplace entries, MCP version headers, skill structure, package-relative Markdown links, Claude Code hooks in `.claude-plugin/hooks.json` (and the absence of lifecycle hooks for Codex, Cursor, and Antigravity), and the release rules. It also refuses generic forms of private material in any text file: keys and access tokens, home-folder paths, personal email addresses, ticket references, and private infrastructure addresses. A finding names the kind, file, and line, never the text. The scan does not replace reading the diff. No authentication or hosted processing is performed.
 
 For packaging changes, validate the marketplace and bundle with Claude Code, test marketplace discovery in an isolated Codex profile, and load the local package in Cursor to confirm skill discovery and MCP server registration. Run `agy plugin validate --strict antigravity/aip` and verify package installation in Antigravity. Report client versions and distinguish static validation from authenticated integration checks. CI runs on GitHub-hosted runners without service credentials; private integration checks are maintained separately.
 

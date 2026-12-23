@@ -5,8 +5,10 @@ Structural invariants (manifests, marketplaces, MCP config, icon, host hooks)
 and the two skill invariants (a SKILL.md names its directory and
 carries a description; its body stays under the host's line guidance) live
 here. There is no content contract on skill wording: what a skill promises is
-reviewed in the PR, not pinned by substring. Every check takes an explicit repo
-root so the test suite can run it against broken fixture trees.
+reviewed in the PR, not pinned by substring. The one content check refuses
+generic forms of private material, such as keys, home folders, and personal
+addresses. Every check takes an explicit repo root so the test suite can run it
+against broken fixture trees.
 """
 
 from __future__ import annotations
@@ -51,6 +53,44 @@ HYPERFRAMES_LICENSE_SHA256 = "4259155fb06f127687ee7b0a8a3682d45132db0f2da26cbc0b
 CLAUDE_HOOKS_PATH = "./.claude-plugin/hooks.json"
 CLAUDE_HOOKS_REL = ".claude-plugin/hooks.json"
 CLAUDE_PLUGIN_ROOT_PREFIX = "${CLAUDE_PLUGIN_ROOT}/"
+# Local state .gitignore keeps out of the repository, so the content scan skips it too.
+UNPUBLISHED_DIRS = frozenset({".git", "__pycache__", ".venv", "node_modules", ".codex", ".claude", "out"})
+# Generic forms only: this file is public, so it must never name a private host, repository, project, or codename.
+PRIVATE_CONTENT = {
+    "private key": re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"),
+    "access token": re.compile(
+        r"(?<![A-Za-z0-9_-])(?:"
+        r"(?:AKIA|ASIA)[0-9A-Z]{16}"
+        r"|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{50,}|glpat-[A-Za-z0-9_-]{20,}"
+        r"|npm_[A-Za-z0-9]{36}"
+        r"|sk-(?=[A-Za-z_-]*[0-9])[A-Za-z0-9_-]{20,}|[rs]k_live_[A-Za-z0-9]{16,}"
+        r"|xox[a-z]-[A-Za-z0-9-]{10,}"
+        r"|AIza[A-Za-z0-9_-]{35}"
+        r"|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
+        r")"
+    ),
+    "personal path": re.compile(
+        r"(?:(?<![\w.])/(?:Users|home)/|\b[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/))"
+        r"(?!(?:you|your-?name|user|username|me|name|example)\b)[A-Za-z0-9]"
+    ),
+    # Role mailboxes and reserved example domains are public; `icon@2x.png` is a file name.
+    "personal email": re.compile(
+        r"(?<![\w.+-])(?!(?:contact|hello|help|info|legal|no-?reply|press|privacy|sales|security|support)@)"
+        r"[\w.+-]+@(?!\d+x\.)(?!(?:[\w-]+\.)*(?:example\.(?:com|net|org)|(?:example|invalid|test))\b(?!\.\w))"
+        r"(?:[\w-]+\.)+[A-Za-z]{2,}\b"
+    ),
+    # Names of public standards share the shape of a ticket key.
+    "ticket reference": re.compile(
+        r"(?<![\w-])(?!(?:AES|BCP|BT|CVE|CWE|HMAC|IEC|IEEE|ISO|ITU|RFC|RSA|SHA|SMPTE|UTF|WCAG)-)"
+        r"[A-Z][A-Z0-9]{1,9}-\d{2,6}(?![\w-])"
+        r"|\blinear\.app/[\w-]+/(?:issue|project|document)/|\.atlassian\.net/|\.slack\.com/archives/"
+    ),
+    "private infrastructure address": re.compile(
+        r"(?<![\w.])(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}(?![\w.])"
+        r"|\.svc\.cluster\.local\b|://[\w.-]{1,253}\.internal\b"
+        r"|\b(?:gs|s3)://(?!(?:your|my|example)\b)[a-z0-9]"
+    ),
+}
 
 
 def plugin_dir(root: Path) -> Path:
@@ -334,6 +374,29 @@ def validate_notices(root: Path) -> None:
     )
 
 
+def private_content(name: str, text: str) -> list[str]:
+    """Name the kind, file, and line only: CI logs are public, so a finding never repeats the text it matched."""
+    return [
+        f"{kind}: {name}:{line}"
+        for kind, pattern in PRIVATE_CONTENT.items()
+        for line in sorted({text.count("\n", 0, match.start()) + 1 for match in pattern.finditer(text)})
+    ]
+
+
+def validate_public_content(root: Path) -> None:
+    findings = []
+    for path in sorted(root.rglob("*")):
+        relative = path.relative_to(root)
+        if UNPUBLISHED_DIRS.intersection(relative.parts) or path.name.startswith(".env") or not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        findings += private_content(relative.as_posix(), text)
+    assert not findings, "public files must not carry private material:\n" + "\n".join(findings)
+
+
 def main(root: Path = ROOT) -> None:
     version = validate_manifests(root)
     validate_marketplaces(root, version)
@@ -344,6 +407,7 @@ def main(root: Path = ROOT) -> None:
     validate_host_hooks(root)
     validate_relative_links(root)
     validate_notices(root)
+    validate_public_content(root)
     print(f"Validated {PLUGIN_DIRNAME} {version} for Codex, Claude Code, Cursor, and Antigravity")
 
 
