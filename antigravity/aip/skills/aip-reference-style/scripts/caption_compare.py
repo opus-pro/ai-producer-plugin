@@ -327,8 +327,8 @@ def specimen(args):
 
 
 COMPOSITION_ID = re.compile(r'data-composition-id="([^"]+)"')
-TEMPLATE = re.compile(r"<template>(.*)</template>", re.DOTALL)
-GSAP_TAG = re.compile(r'<script[^>]*src="[^"]*gsap[^"]*"[^>]*>\s*</script>')
+SCRIPT_SRC = re.compile(r'src="([^"]*)"')
+SCRIPT_END = re.compile(r"\s*</script>")
 PARENT_PUBLIC = re.compile(r"(\.\./)+public/")
 SIZE = re.compile(r'data-(width|height)="(\d+)"')
 SEEK = """<script>
@@ -341,16 +341,29 @@ SEEK = """<script>
 </script>"""
 
 
+def without_gsap(markup):
+    """The markup without its empty GSAP script elements, each start tag read once, through its first `>`."""
+    parts, last, pos = [], 0, 0
+    while (start := markup.find("<script", pos)) >= 0 and (head := markup.find(">", start)) >= 0:
+        pos = head + 1
+        closed = SCRIPT_END.match(markup, pos)
+        if closed and any("gsap" in src[1] for src in SCRIPT_SRC.finditer(markup, start, head)):
+            parts.append(markup[last:start])
+            last = pos = closed.end()
+    return "".join([*parts, markup[last:]])
+
+
 def page(args):
     options, rest = split_options(args, ("--root", "--under", "--host-style"))
     if len(rest) != 2 or "root" not in options:
         fail('page <out.html> <composition.html> --root <render-engine dir> [--under <image>] [--host-style "<css>"]')
     out, composition = Path(rest[0]).resolve(), Path(rest[1]).resolve()
     source = composition.read_text(encoding="utf-8")
-    body, cid = TEMPLATE.search(source), COMPOSITION_ID.search(source)
-    if not body or not cid:
+    body, closed, _ = source.partition("<template>")[2].rpartition("</template>")
+    cid = COMPOSITION_ID.search(source)
+    if not closed or not cid:
         fail(f"{composition} holds no <template> with a data-composition-id")
-    inner = PARENT_PUBLIC.sub("public/", GSAP_TAG.sub("", body.group(1)))
+    inner = PARENT_PUBLIC.sub("public/", without_gsap(body))
     size = {name: int(value) for name, value in SIZE.findall(source)}
     width, height = size.get("width", 1080), size.get("height", 1920)
     public = Path(options["root"]).resolve() / "public"

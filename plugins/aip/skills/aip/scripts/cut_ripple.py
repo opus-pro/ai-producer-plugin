@@ -480,7 +480,9 @@ def _pieces_of(old, candidates, claims, remaining_from=None):
     return pieces, remaining
 
 
-def cut_map(before, after):
+def cut_map(before, after, lineage=None):
+    """A recut supplies the exact children of each original instance, including fresh ids after a split or merge.
+    Without a plan (a hand-written cut), keep the legacy id and unclaimed-source matching rules."""
     placed_after = layout(after)
     placed_before = layout(before)
     old_ids = {segment.id for segment in before}
@@ -488,8 +490,13 @@ def cut_map(before, after):
     claims = {}
     left = []
     for old in placed_before:
-        found, remaining = _pieces_of(old, [s for s in placed_after if s.id == old.id] + minted, claims)
-        left.append((old, found, remaining))
+        if lineage is not None:
+            children = lineage.get(old.id, ())
+            found, _ = _pieces_of(old, [s for s in placed_after if s.id in children], claims)
+            left.append((old, found, []))
+        else:
+            found, remaining = _pieces_of(old, [s for s in placed_after if s.id == old.id] + minted, claims)
+            left.append((old, found, remaining))
     pieces = []
     for old, found, remaining in left:
         pieces.extend(found)
@@ -581,9 +588,13 @@ def carry_span(span, pieces):
     return _on_grid(_footage_pieces(span, pieces))
 
 
-def carry_block(span, pieces):
+def carry_block(span, pieces, *, follow_start=False):
     grid = _on_grid(_block_pieces(span, pieces))
-    return (grid[0][0], grid[0][1], span[2]) if grid else None
+    if not grid:
+        return None
+    # A moved tail can now play before the host's own opening. Its first surviving word owns the host.
+    block = min(grid, key=lambda piece: piece[2]) if follow_start else grid[0]
+    return block[0], block[1], span[2]
 
 
 def _unmoved(span, pieces, in_file):
@@ -633,11 +644,8 @@ def _following_clips(doc, exempt):
     return out
 
 
-def ripple_root_clips(doc, before, after, exempt=frozenset(), can_split=None, named_by_sheet=None):
+def ripple_root_clips(doc, pieces, exempt=frozenset(), can_split=None, named_by_sheet=None):
     changed, clones = [], []
-    if not before or same_cut(before, after):
-        return changed, clones
-    pieces = cut_map(before, after)
     taken = {element.get("id") for element in doc.stage_children() if element.get("id")}
 
     def named(candidate):
@@ -719,8 +727,7 @@ def clips_not_moved(previous_html, committed_html, sources, read_only_sheets=())
     _adopt_rows(expected_tree, committed)
     changed, clones = ripple_root_clips(
         expected_tree,
-        before,
-        after_for_map(before, after),
+        cut_map(before, after_for_map(before, after)),
         can_split=lambda clip_id: not any(css_names_id(css, clip_id) for css in read_only_sheets),
     )
     expected_clips = {clip.id: clip for clip in read_stage_clips(expected_tree)}
@@ -866,7 +873,7 @@ def _sheet_texts(root, sheets):
     return texts
 
 
-def ripple(root, before_html, *, write=True):
+def ripple(root, before_html, *, write=True, lineage=None):
     root = Path(root).resolve()
     index = root / INDEX
     _require(index.is_file(), "cut_ripple_missing_index")
@@ -885,8 +892,7 @@ def ripple(root, before_html, *, write=True):
     every = [text for text in texts.values() if text is not None]
     changed, clones = ripple_root_clips(
         doc,
-        before,
-        after_for_map(before, after),
+        cut_map(before, after if lineage is not None else after_for_map(before, after), lineage),
         exempt=agent_written(before_doc, doc),
         can_split=lambda clip_id: not any(css_names_id(css, clip_id) for css in read_only),
         named_by_sheet=lambda clip_id: any(css_names_id(css, clip_id) for css in every),
@@ -968,7 +974,7 @@ def _write_files(root, files):
                 newline="",
                 dir=str(target.parent),
                 prefix=".cut-ripple-",
-                suffix=".tmp",
+                suffix=".part",
                 delete=False,
             ) as output:
                 temporary = Path(output.name)

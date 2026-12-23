@@ -40,9 +40,13 @@ def prepare(root, rows):
             raise ValueError("Upload path must be a string")
         rel = rel.removeprefix("render-engine/")
         file = (root / rel).resolve()
-        url = urlsplit(row["upload_url"])
         if Path(rel).is_absolute() or not file.is_relative_to(root) or not file.is_file():
             raise ValueError("Upload path must be an existing file inside the workspace")
+        # sign_upload answers a null upload_url, and signs nothing, for a file the account already uploaded.
+        if row["upload_url"] is None:
+            jobs.append((str(file.relative_to(root)), file, None, {}, None))
+            continue
+        url = urlsplit(row["upload_url"])
         if url.scheme != "https" or not url.hostname or url.username or url.password or url.fragment:
             raise ValueError("Expected an HTTPS signed upload URL")
         _ = url.port
@@ -57,6 +61,8 @@ def prepare(root, rows):
 
 def upload(job):
     rel, file, url, headers, proxy = job
+    if url is None:
+        return {"path": rel, "ok": True, "reused": True}
     conn = None
     try:
         if proxy:

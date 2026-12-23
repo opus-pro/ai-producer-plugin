@@ -348,5 +348,70 @@ class ValidateFixtureTest(unittest.TestCase):
         hooks_path.write_text(original_hooks, encoding="utf-8")
 
 
+class PublicContentTest(unittest.TestCase):
+    """Samples are joined at run time so this file never holds a string the scan, or a secret scanner, refuses."""
+
+    def test_private_material_is_refused(self) -> None:
+        samples = {
+            "private key": ("-----BEGIN " + "PRIVATE KEY-----", "-----BEGIN RSA " + "PRIVATE KEY-----"),
+            "access token": (
+                "AKIA" + "A1B2" * 4,
+                "ghp_" + "a1B2" * 9,
+                "github_pat_" + "a1B2" * 15,
+                "sk-" + "proj-" + "a1B2" * 6,
+                "xoxb-" + "1234567890-abc",
+                "AIza" + "a1B2c" * 7,
+                ".".join(("eyJ" + "a1B2" * 4, "eyJ" + "c3D4" * 4, "e5F6" * 4)),
+            ),
+            "personal path": ("/Users" + "/jdoe/work", "(/home" + "/jdoe)", "C:" + "\\Users\\jdoe"),
+            "personal email": ("jane.doe" + "@acme.com", "Jane <jane" + "@mail.acme.co>"),
+            "ticket reference": (
+                "TODO(ABC" + "-1234): remove",
+                "https://linear" + ".app/acme/issue/abc",
+                "https://acme.atlassian" + ".net/browse/x",
+            ),
+            "private infrastructure address": (
+                "http://10" + ".1.2.3:8080",
+                "192.168" + ".1.20",
+                "http://api.acme" + ".internal/v1",
+                "db.team.svc.cluster" + ".local",
+                "gs:" + "//acme-renders/a.mp4",
+            ),
+        }
+        self.assertEqual(set(samples), set(validate.PRIVATE_CONTENT))
+        for kind, texts in samples.items():
+            for index, text in enumerate(texts):
+                with self.subTest(kind=kind, index=index):
+                    self.assertEqual(validate.private_content("a.md", f"first line\n{text}\n"), [f"{kind}: a.md:2"])
+
+    def test_ordinary_text_is_allowed(self) -> None:
+        for text in (
+            "SHA-256, UTF-8, ISO-8601, AES-256, CVE-2024-12345 and BT-709",
+            "https://example.com/home/page and ~/project, /Users/you/project, /home/user/project",
+            "support" + "@acme.com, jane" + "@example.com, tests" + "@example.invalid",
+            "icon@2x.png gsap@3.12.5/dist/gsap.min.js @media (min-width: 10px)",
+            "http://127.0.0.1:3000 http://localhost:3000 version 10.2.3",
+            "-webkit-mask-image-with-a-very-long-suffix task-with-a-long-hyphenated-name-2",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(validate.private_content("a.md", text), [])
+
+    def test_the_scan_covers_the_tree_and_never_repeats_what_it_found(self) -> None:
+        secret = "ghp_" + "a1B2" * 9
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for relative in (".git/config", "node_modules/x/a.md", ".env"):
+                (root / relative).parent.mkdir(parents=True, exist_ok=True)
+                (root / relative).write_text(secret, encoding="utf-8")
+            (root / "image.png").write_bytes(b"\x89PNG\xff\xfe")
+            validate.validate_public_content(root)
+            (root / "docs").mkdir()
+            (root / "docs/guide.yml").write_text(f"ok\n{secret}\n", encoding="utf-8")
+            with self.assertRaises(AssertionError) as raised:
+                validate.validate_public_content(root)
+        self.assertIn("access token: docs/guide.yml:2", str(raised.exception))
+        self.assertNotIn(secret, str(raised.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
